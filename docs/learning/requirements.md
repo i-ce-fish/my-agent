@@ -1,0 +1,57 @@
+# 需求池
+
+状态：`DRAFT / READY / BUILDING / VERIFIED / ACCEPTED / PARKED`
+学习：`NOT_STARTED / OPEN / DECIDED / TRANSFERRED`（只有 TRANSFERRED 算掌握）
+
+规则：WIP=1；READY 必须有目标、作用、反馈、验收、非目标、终端场景；单需求 ≤3 次会话。
+
+| ID | 目标（用户可见行为） | 作用 | 反馈 | 场景 | 优先级 | 开发 | 学习 |
+|---|---|---|---|---|---|---|---|
+| R1 | 用户能登记 Markdown 文档；重复执行不重复建索引 | 知识可检索；训练 loader/splitter | ingest 输出、索引统计、重复执行结果 | S1 | P0 | ACCEPTED | DECIDED |
+| R2 | 回答中的关键结论带 `doc_id#chunk_id`；证据不足时拒答 | 答案可核对；训练引用/忠实度/拒答边界 | 回答 + 引用列表 + 拒答输出 | S1 | P0 | READY | OPEN |
+| R3 | 召回前按用户/团队过滤；未授权文档不泄露 | 数据安全；训练权限边界 | alice/bob 同题对比 + 空结果/403 | S2 | P0 | DRAFT | NOT_STARTED |
+| R4 | 精确词和语义改写都能召回；结果可重排 | 提升召回质量；训练 BM25/向量/重排 | 命中样例 + Recall@K | S2 | P1 | DRAFT | NOT_STARTED |
+| R5 | 追问能消解指代；会话内记忆有效 | 多轮体验；训练 context/memory | 两轮对话输出 + trace | S3 | P1 | DRAFT | NOT_STARTED |
+| R6 | 检索不足时最多重试 2 次并说明失败 | 自主检索；训练有界循环 | trace 中 rewrite/retry 次数 + 最终回答 | S3 | P1 | DRAFT | NOT_STARTED |
+| R7 | API/SSE 流式输出；错误可观察 | 可交付；训练 streaming | `curl -N` 输出 + 错误码 | 交付 | P2 | DRAFT | NOT_STARTED |
+| R8 | 20 题 eval；trace 能定位失败环节 | 质量可量化；训练 eval/tracing | eval 报告 + trace 样例 | 交付 | P2 | DRAFT | NOT_STARTED |
+| R9 | 发布/写操作前需要人工审批 | 保留原路线的工作流能力 | 批准/拒绝/恢复记录 | 可选 | P2 | PARKED | NOT_STARTED |
+
+## 决策点清单（进 READY 时锁定，锁定后只减不增）
+
+规则：每个 DP 必须有验证时点（`本需求 AC` 或 `后续 Rn + 信号`）；新增 DP 要退回 DRAFT 重过 READY。
+需求 ACCEPTED 后压成一行：`DP-Rx-n → DEC-nn`。
+
+| ID | 需求 | 类型 | 问题 | 候选（只列名） | 验证时点 | 状态 |
+|---|---|---|---|---|---|---|
+| DP-R2-1 | R2 | 契约 | 引用由谁生成、怎么校验 | 模型内联+程序校验 / 程序末尾生成 / 相似度回填 | R2·正常「≥1 条可核对引用」 | DECIDED → DEC-02 |
+| DP-R2-2 | R2 | 参数 | `TOP_K` 先取几，还是等依据齐了再定 | 3（现状）/ 6（覆盖最长文档）/ 等 R4 | R4·Recall@K（R4 清单须留承接行） | OPEN |
+
+规则：验证时点写 `后续 Rn` 的，那个需求的清单里必须有一行承接，否则两个需求都不算 READY；验证时点写不出来的 DP 不是决策点，AI 自己定。
+
+R2 已知盲区：它没有 false-reject 验收（「库里有答案却被拒答」测不到），所以 `TOP_K` 变小的危害在 R2 内不可观测。这条不补 AC，只记录。
+
+R3 及以后在各自进 READY 时再填：现在它连验收项都没细化，写的验证时点会是假的。
+
+> 2026-11-10 修订：原先「DP 必须绑定当前需求验收项、绑不上就 DROPPED」已废除——它把验收缺陷转嫁给了决策点。`DP-R2-2` 因此从 `DROPPED` 恢复为 `OPEN`。
+
+## 里程碑（只做验收汇总，不驱动下一步）
+
+- M1：R1+R2 ACCEPTED → S1 通过。
+- M2：R3+R4 ACCEPTED → S2 通过。
+- M3：R5+R6 ACCEPTED → S3 通过。
+- M4：R7+R8 ACCEPTED → 交付通过。
+
+## 下一步
+
+M1 进度：R1 ACCEPTED（2026-11-10）；R2 处于计划门，等你选「引用怎么定位」+ 预测拒答行为。
+R2 验收全过后才开 R3；R2 未 ACCEPTED 前不动权限/检索/API。
+旧学习考核（L0–L3 / 复习债）作废，不补考；掌握改由 R2 的同类决策验证。
+
+## 规则
+
+- 新需求随时进池，但不能插队；WIP=1。
+- 需求写用户可见行为，不写“用某个框架/数据库”。
+- 技术选型写 `docs/architecture.md`，不写进需求。
+- 无法追溯到 S1/S2/S3 的需求，默认 PARKED。
+- 当前需求未 ACCEPTED，不主动开新需求。

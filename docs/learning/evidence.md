@@ -1,0 +1,213 @@
+# 证据日志
+
+只记真实运行；格式：日期 / 需求或任务 / 命令 / 输出摘要 / 结论。
+完整日志过长时放 `artifacts/`，这里只留关键片段和路径。密钥一律打码。
+
+## 2026-11-07 协议迁移
+
+- 变更：AGENTS.md 改为需求驱动双轨；旧阶段文档移入 `archive/`；建立需求池与当前任务卡。
+- 业务证据：暂无；C0 将记录 S1/S2/S3 的现状失败。
+- 结论：还没有可声称的功能进展；下一步是 C0 基线。
+
+### 文档迁移检查
+
+```text
+$ git diff --check
+（无输出，退出码 0）
+
+$ python3 -m unittest discover -s tests -v
+Ran 14 tests in 9.063s
+OK
+```
+
+- 说明：14 项是旧回归测试，只证明文档迁移未碰坏现有代码；不代表终局场景可用。
+
+## 2026-11-08 C0 现状基线（全部失败）
+
+运行前预测：A（模块不存在）。实际一致。
+
+```text
+$ python3 -m src.ask "部署后 502 怎么排查" --user alice
+/usr/bin/python3: No module named src.ask
+[exit 1]
+
+$ python3 -m src.search "502" --user alice
+/usr/bin/python3: No module named src.search
+[exit 1]
+
+$ python3 -m src.agent "总结 502 的排查步骤，再补充权限配置" --user alice
+/usr/bin/python3: No module named src.agent
+[exit 1]
+
+$ python3 tests/scenarios/run_all.py
+python3: can't open file '/root/project/my-agent/tests/scenarios/run_all.py': [Errno 2] No such file or directory
+[exit 2]
+```
+
+- 现状：`src/` 只有 `chat.py`、`structured.py`（流式对话 + 结构化输出）；无 loader/splitter/索引/检索/引用/权限/记忆；`tests/scenarios/` 不存在。
+- 结论：S1/S2/S3 三个终端场景 **0 个可用**；旧 14 项测试只覆盖 chat/structured，不能计入终局证据。
+
+## 2026-11-08 C0 学习验收（未过，记复习债）
+
+- 复述题：为什么 R1/R2 排在 R3（权限）、R4（混合检索）之前？
+- 你的回答：「1. 有数据是产生回答的前提，2. 有 id 是检验数据权限是否正确的前提」
+- 判定：`LEARNING`。第 1 点方向对（无 chunk 则无答案可验证）；第 2 点错位：权限是 R3 的事，R2 先行的理由是**引用是可核对性的最小单位、也是后续 eval 的锚**。
+- 场景题：只做 R1 时，用户看得见什么、还看不见什么？回答「能检索到 md 文档」→ 错：R1 只打印入库统计，没有检索命令（S2）、也没有问答（R2）。
+- 处理：记入 `review.md`；R1 开工前先清 2 项复习，不假装掌握。
+- 复核：2026-11-08 自测“先做 R3 时如何证明 alice 查不到是权限而非无索引”，回答“没有证据可以区分” → 正确，C0 顺序项升华 `PRACTICED`。
+- 复核：2026-11-08 有界循环——“最大次数限制 + 日志状态区分” → 答对一半（有界、可观察），缺 duplicate 提前终止与 `stop_reason` 结构化字段；判 `PRACTICED`，残余盲点留给 R6。
+
+## 2026-11-08 R1 文档入库（开发 VERIFIED，学习未过）
+
+```text
+$ python3 -m src.ingest docs/fixtures --user alice
+[入库] 扫描 2 个 md 文件，user=alice
+[入库] 变更 2 篇：新增 11 chunk，移除 0，总计 11 chunk
+[入库] 索引：/root/project/my-agent/index.json
+[exit 0]
+
+$ python3 -m src.ingest docs/fixtures --user alice      # 重复执行
+[入库] 扫描 2 个 md 文件，user=alice
+[入库] 无变更，总计 11 chunk（重复执行不重复建索引）
+[exit 0]
+
+$ python3 -m src.ingest docs/nope --user alice          # 异常
+[入库] 失败：目录不存在：docs/nope
+[exit 1]
+
+$ python3 -m src.ingest $tmp --user alice --index $tmp/index.json   # 目录含空文件
+[入库] 变更 1 篇：新增 1 chunk，移除 0，总计 1 chunk
+[入库] 跳过 empty.md：空文件
+[exit 0]
+
+$ python3 -m unittest discover -s tests
+Ran 24 tests in 9.079s
+OK
+```
+
+- chunk 可回查原文：`502#e6559e1dc8 L1-4`、`permissions#2d6ca802b3 L13-16` 等 11 条。
+- 幂等键：`doc_id`=相对路径（稳定），`chunk_id`=chunk 正文 sha1 前 10 位（内容变才变）。
+- 覆盖：正常入库 / 重复执行 / 目录不存在 / 空文件跳过 / 改一篇只重建该篇（单测）。
+
+## 2026-11-09 R1 增量重建实验
+
+只改 `502.md` 的“第二步：查上游健康”一段（3 秒→5 秒阈值），再跑 ingest：
+
+```text
+[入库] 变更 1 篇：新增 1 chunk，移除 1，总计 11 chunk
+- 502#d305d34890 L13-16 ## 第二步：查上游健康
++ 502#44817d5848 L13-16 ## 第二步：查上游健康
+```
+
+- 结论：其余 10 个 chunk_id 原样不变，行号不变；切分边界是标题而非固定字符窗。
+- 用途：证伪“改一段会让后续 chunk_id 全部平移”的假设。
+
+## 2026-11-10 R1 学习验收（未过）
+
+你的回答：按标题/400 字符切分；`chunk_id` 用“起止行号 + 内容前 10 字符”的 sha1；标题前不变、原标题必变、标题后看行号是否变化。
+
+判定：`LEARNING`，未过。未答“5 句数据流 + 为什么 chunk_id 用内容哈希、doc_id 用路径”；场景题未给数字；且“标题后看行号”会把行号平移误判为内容变化。
+
+实测（临时目录替换 `502.md` 第二步整段，替换后多 2 行）：
+
+```text
+[入库] 变更 1 篇：新增 1 chunk，移除 1，总计 6 chunk
+- 502#d305d34890 L13-16 ## 第二步：查上游健康
++ 502#535947a944 L13-18 ## 第二步：检查上游健康
+```
+
+- 其余 5 个 chunk_id 不变；`L17-20→L19-22`、`L21-23→L23-25` 只改行号。
+- 结论：`chunk_id` 不含行号，行号平移不触发重建；内容变才换 ID。
+
+## 待记录
+
+- R2 起：每个需求的正常/异常/回归证据。
+
+## 2026-11-10 协议重做：双轨 → 需求驱动 + 决策前置
+
+- 触发：我认为"开发和学习的隔断严重"，要求推翻重做 AGENTS.md 的学习方式。
+- 诊断：不是"双轨"这个词的问题，是 DEC 发生在代码写完之后（DEC-01 挂着"待 L2 验收"），学习只能变成事后答题；`review.md` 里 9 项 `STALE` 已经积压到无人清理，说明旧考核机制空转。
+- 改动：AGENTS.md 全量重写（137 行）；`review.md` 删除，新建 `decisions.md`（决策与翻案，≤30 行）；学习状态改 `NOT_STARTED / OPEN / DECIDED / TRANSFERRED`；R1 学习 `LEARNING → DECIDED`；DEC-01 状态同步。
+- 新机制要点：每需求 1 个决策点（职责边界/失败模式/契约三选一，≥2 候选、代价不同、改起来贵）；给候选不给答案；判理由不判答案；分歧用 5 分钟最小实验；结论进 DEC 五字段。
+- 验证（真实输出）：
+
+```text
+== 残留引用（排除 archive 与 evidence 历史） ==
+AGENTS.md:49  ... 不提问卷、不记复习债 ...
+AGENTS.md:87  ... 旧考核（L0–L3、STALE、复习债）作废 ...
+current.md:6  ... 旧 L0–L3 / 复习债作废 ...
+requirements.md:31 ... 旧学习考核作废 ...
+decisions.md:4 ... 旧 L0–L3 考核与复习债作废 ...
+== 行数 ==
+137 AGENTS.md / 38 current.md / 12 decisions.md / 39 requirements.md
+```
+
+- 结论：残留 5 处全部是"作废声明"，无有效引用；`review.md` 已无链接指向（index.md 与 README 已改）。
+- 未验证：新机制尚未在真实需求上跑过；R2 是第一次实战。
+
+## 2026-11-10 R1 ACCEPTED（你回「r1通过」）
+
+- 验收时刻复跑（临时索引 `/tmp/accept-index.json`，不污染仓库）：
+
+```text
+$ python3 -m src.ingest docs/fixtures --user alice --index /tmp/accept-index.json
+[入库] 扫描 2 个 md 文件，user=alice
+[入库] 变更 2 篇：新增 11 chunk，移除 0，总计 11 chunk
+exit=0
+$ （同上第二次）
+[入库] 无变更，总计 11 chunk（重复执行不重复建索引）
+exit=0
+$ python3 -m unittest tests.test_ingest -v
+Ran 10 tests in 0.013s
+OK
+```
+
+- 注：环境无 pytest（`No module named pytest`），测试用标准库 unittest 跑，符合「标准库优先」。
+- 结论：R1 开发 `ACCEPTED`，学习 `DECIDED`，M1 还差 R2。
+
+## 2026-11-10 协议修订：废除「DP 必须绑定当前需求验收」
+
+- 触发：我指出「有的决策点的验收并不在当前需求」，用当前 AC 当过滤器会把真决策砍掉。
+- 改动：`AGENTS.md` §2/§4.1 的绑定验收改成「验证时点（本需求 AC / 后续 Rn + 信号）」；新增承接规则（后续需求清单里必须留一行）；`requirements.md` 决策点表列名改为「验证时点」。
+- 重判：`DP-R2-2`（`TOP_K`）不是「绑不上」，而是「验证点在 R4」；状态 `DROPPED → OPEN`。
+
+```text
+$ grep -n "绑不上验收项\|绑定验收" AGENTS.md docs/learning/requirements.md
+（无输出，退出码 1）
+```
+
+## 2026-11-11 R2 真实 CLI 证据（开发 VERIFIED）
+
+你的预测：「打印 拒答」。实际：判**方向对、信息缺失**——拒答带原因、退出码 2、且拒答有两处产生点，预测没区分。
+
+```text
+$ python3 -m src.ask "公司年假有几天" --user alice          # 零命中
+[拒答] 库里没有命中任何材料（引用：无）
+exit=2
+
+$ python3 -m src.ask "部署后 502 怎么排查" --user alice      # 正常
+[答案] 部署后 502 排查：先确认问题边界……然后查网关日志……
+[引用]
+- 502#6fd2801f6e  502.md  L5-8
+- 502#085d35fff5  502.md  L9-12
+exit=0
+
+$ python3 -m src.ask "502 是谁最先发现的" --user alice       # 有命中但答不了
+[拒答] 模型判定材料不足（引用：无）
+exit=2
+
+$ python3 -m src.ingest docs/fixtures --user alice --index /tmp/r2-index.json   # 回归，跑两次
+[入库] 变更 2 篇：新增 11 chunk，移除 0，总计 11 chunk
+[入库] 无变更，总计 11 chunk（重复执行不重复建索引）
+exit=0
+
+$ python3 -m unittest discover -s tests
+Ran 37 tests in 9.080s
+OK
+```
+
+- 引用可回查（拿 index.json 反查，非模型自述）：
+  `502#6fd2801f6e L5-8` = 「## 先确认问题边界  502 表示网关拿到了非法响应……」；
+  `502#085d35fff5 L9-12` = 「## 第一步：查网关日志  在网关访问日志里搜索 upstream_status……」——两段原文都出现在答案里。
+- trace：`cee88ad6aa44` status=answer，retrieved 3 条（score 6/3/3），citations 2 条，invalid_refs 空，latency 2596ms；`ef5e4d36d618` status=reject，retrieved 空、latency 0（零命中不调模型）。
+- 结论：R2 三条验收全过；拒答分两支（检索失败 / 生成失败），原因文案不同，这是 R8 定位失败环节的锚。

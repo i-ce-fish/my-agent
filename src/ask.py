@@ -1,0 +1,250 @@
+"""基于本地索引回答提问，并给出可核对引用；没有依据时拒答。"""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+import time
+import uuid
+from urllib import error, request
+
+from src.chat import ChatError, load_config
+from src.ingest import DEFAULT_INDEX, load_index
+
+ROOT = Path(__file__).resolve().parents[1]
+TRACE_PATH = ROOT / "trace.jsonl"
+TOP_K = 3
+REJECT_TEXT = "拒答"
+
+CITATION_RE = re.compile(r"([A-Za-z0-9_\-/\.]+)#([0-9a-f]{10})")
+ASCII_TERM_RE = re.compile(r"[a-z0-9]+")
+CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+
+class AskError(Exception):
+    """面向用户的提问错误。"""
+
+
+def terms(text):
+    """把问题拆成可比对的词：英文数字整词 + 中文二元组。"""
+    lowered = text.lower()
+    words = ASCII_TERM_RE.findall(lowered)
+    bigrams = []
+    for run in CJK_RE.findall(lowered):
+        if len(run) == 1:
+            bigrams.append(run)
+        bigrams.extend(run[i : i + 2] for i in range(len(run) - 1))
+    return words, bigrams
+
+
+def score_chunk(chunk, words, bigrams):
+    text = chunk["text"].lower()
+    score = 0
+    for word in words:
+        if word in text:
+            score += 3
+    for bigram in bigrams:
+        if bigram in text:
+            score += 1
+    return score
+
+
+def retrieve(index, question, top_k=TOP_K):
+    """朴素关键词命中排序：只返回有命中的 chunk，分数高在前。"""
+    words, bigrams = terms(question)
+    if not words and not bigrams:
+        return []
+    hits = []
+    for doc_id, doc in index["docs"].items():
+        for chunk in doc["chunks"]:
+            score = score_chunk(chunk, words, bigrams)
+            if score > 0:
+                hits.append(
+                    {
+                        "doc_id": doc_id,
+                        "source": doc["source"],
+                        "chunk_id": chunk["chunk_id"],
+                        "line_start": chunk["line_start"],
+                        "line_end": chunk["line_end"],
+                        "text": chunk["text"],
+                        "score": score,
+                    }
+                )
+    hits.sort(key=lambda hit: (-hit["score"], hit["doc_id"], hit["line_start"]))
+    return hits[:top_k]
+
+
+def build_messages(question, hits):
+    materials = "\n\n".join(
+        f"[{hit['doc_id']}#{hit['chunk_id']}] {hit['text']}" for hit in hits
+    )
+    system = (
+        "你只根据用户提供的材料回答问题。"
+        "每个结论后面用（doc_id#chunk_id）标注依据，标签必须从材料方括号里原样复制。"
+        f"材料不足以回答时，只输出两个字：{REJECT_TEXT}。不要编造材料里没有的编号。"
+    )
+    user = f"材料：\n{materials}\n\n问题：{question}"
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+
+
+def chat_completion(config, messages, timeout=60):
+    payload = {
+        "model": config["OPENAI_MODEL"],
+        "messages": messages,
+        "stream": False,
+        "temperature": 0,
+    }
+    req = request.Request(
+        config["OPENAI_BASE_URL"].rstrip("/") + "/chat/completions",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Authorization": "Bearer " + config["OPENAI_API_KEY"],
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with request.urlopen(req, timeout=timeout) as response:
+            body = json.loads(response.read().decode("utf-8"))
+    except error.HTTPError as exc:
+        raise ChatError(f"接口返回 HTTP {exc.code}，请检查模型名或额度。") from None
+    except error.URLError as exc:
+        raise ChatError(f"连不上接口：{exc.reason}") from None
+    except json.JSONDecodeError:
+        raise ChatError("接口返回的不是 JSON。") from None
+    try:
+        return body["choices"][0]["message"]["content"].strip()
+    except (KeyError, IndexError, TypeError):
+        raise ChatError("接口响应里没有 choices[0].message.content。") from None
+
+
+def allowed_refs(hits):
+    return {f"{hit['doc_id']}#{hit['chunk_id']}" for hit in hits}
+
+
+def split_citations(answer, hits):
+    """把内联引用拆成：合法引用（按出现顺序去重）+ 非法引用。"""
+    allowed = allowed_refs(hits)
+    by_ref = {f"{h['doc_id']}#{h['chunk_id']}": h for h in hits}
+    valid, invalid, seen = [], [], set()
+    for match in CITATION_RE.finditer(answer):
+        ref = f"{match.group(1)}#{match.group(2)}"
+        if ref not in allowed:
+            if ref not in invalid:
+                invalid.append(ref)
+            continue
+        if ref not in seen:
+            seen.add(ref)
+            valid.append(by_ref[ref])
+    return valid, invalid
+
+
+def strip_citation_marks(answer):
+    """去掉引用标记，不留空括号和多余空格。"""
+    text = CITATION_RE.sub("", answer)
+    text = re.sub(r"[（(]\s*[）)]", "", text)
+    text = re.sub(r"\s+([，。；：、）])", r"\1", text)
+    return text.strip()
+
+
+def answer_question(index, question, complete):
+    """complete(messages) -> str。返回 {status, answer, citations, ...}。"""
+    hits = retrieve(index, question)
+    started = time.time()
+    result = {
+        "question": question,
+        "retrieved": [
+            {"ref": f"{h['doc_id']}#{h['chunk_id']}", "score": h["score"]} for h in hits
+        ],
+        "invalid_refs": [],
+        "latency_ms": 0,
+    }
+    if not hits:
+        result.update(status="reject", answer=REJECT_TEXT, citations=[], reason="库里没有命中任何材料")
+        return result
+
+    raw = complete(build_messages(question, hits))
+    citations, invalid = split_citations(raw, hits)
+    result["invalid_refs"] = invalid
+    result["latency_ms"] = int((time.time() - started) * 1000)
+    body = strip_citation_marks(raw)
+
+    if REJECT_TEXT in raw and not citations:
+        result.update(status="reject", answer=REJECT_TEXT, citations=[], reason="模型判定材料不足")
+    elif not citations:
+        result.update(
+            status="reject",
+            answer=REJECT_TEXT,
+            citations=[],
+            reason="答案没有给出任何可核对的引用",
+        )
+    else:
+        result.update(status="answer", answer=body, citations=citations)
+    return result
+
+
+def format_human(result):
+    lines = []
+    if result["status"] == "reject":
+        lines.append(f"[拒答] {result['reason']}（引用：无）")
+        return "\n".join(lines)
+    lines.append(f"[答案] {result['answer']}")
+    lines.append("[引用]")
+    for hit in result["citations"]:
+        lines.append(
+            f"- {hit['doc_id']}#{hit['chunk_id']}  {hit['source']}  L{hit['line_start']}-{hit['line_end']}"
+        )
+    return "\n".join(lines)
+
+
+def write_trace(path, result, user, model):
+    record = {
+        "trace_id": uuid.uuid4().hex[:12],
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "user": user,
+        "model": model,
+        "question": result["question"],
+        "retrieved": result["retrieved"],
+        "status": result["status"],
+        "citations": [f"{h['doc_id']}#{h['chunk_id']}" for h in result["citations"]],
+        "invalid_refs": result["invalid_refs"],
+        "latency_ms": result["latency_ms"],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("question", help="问题，例如：部署后 502 怎么排查")
+    parser.add_argument("--user", required=True, help="提问人")
+    parser.add_argument("--index", type=Path, default=DEFAULT_INDEX, help="索引文件路径")
+    parser.add_argument("--trace", type=Path, default=TRACE_PATH, help="trace JSONL 路径")
+    args = parser.parse_args(argv)
+
+    if not args.index.exists():
+        print(f"[提问] 失败：索引不存在，请先运行 src.ingest 入库：{args.index}", file=sys.stderr)
+        return 1
+    try:
+        index = load_index(args.index)
+        config = load_config(ROOT / ".env")
+        result = answer_question(
+            index, args.question, lambda messages: chat_completion(config, messages)
+        )
+    except Exception as exc:  # ChatError / IngestError 都转成可展示的一行
+        message = str(exc) if str(exc) else exc.__class__.__name__
+        print(f"[提问] 失败：{message}", file=sys.stderr)
+        return 1
+
+    print(format_human(result))
+    write_trace(args.trace, result, args.user, config["OPENAI_MODEL"])
+    return 0 if result["status"] == "answer" else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

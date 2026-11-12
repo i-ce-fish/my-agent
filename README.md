@@ -50,4 +50,4 @@ python3 -m unittest discover -s tests -v
 
 真实正常调用分别得到“高”和默认“中”，无效 Token 得到 HTTP 401；本地协议及校验测试覆盖失败路径。这些结果不代表所有输入都能正确提取；本地校验不能验证标题语义或默认优先级是否忠实于原文。
 
-学习状态见 [学习索引](docs/learning/index.md) 和 [当前阶段记录](docs/learning/stage-02-structured-output.md)。
+学习状态见 [学习索引](docs/learning/index.md) 和 [当前需求](docs/learning/current.md)。当前协议是「需求驱动开发 + 决策前置学习」：每个需求实现前先由我做一个真决策（候选 + 代价 + 理由），有分歧用最小实验定输赢，结论落成 `docs/architecture.md` 的 DEC。
