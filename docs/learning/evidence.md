@@ -211,3 +211,62 @@ OK
   `502#085d35fff5 L9-12` = 「## 第一步：查网关日志  在网关访问日志里搜索 upstream_status……」——两段原文都出现在答案里。
 - trace：`cee88ad6aa44` status=answer，retrieved 3 条（score 6/3/3），citations 2 条，invalid_refs 空，latency 2596ms；`ef5e4d36d618` status=reject，retrieved 空、latency 0（零命中不调模型）。
 - 结论：R2 三条验收全过；拒答分两支（检索失败 / 生成失败），原因文案不同，这是 R8 定位失败环节的锚。
+
+## 2026-11-12 TOP_K 最小实验（你的「先用 1」被打掉）
+
+你提出「TOP_K 先用 1，后续出现问题再调整」。你的预测：能跑，问题以后再说。我的预测：主验收命令会直接拒答——先写两边预测再跑。
+
+```text
+$ python3 -m experiments.topk_probe "部署后 502 怎么排查" 1 3
+============ TOP_K=1  命中 1 条 ============
+  进上下文: 502#e6559e1dc8  score=6  L1-4
+  [答案] 拒答
+  [引用] []
+============ TOP_K=3  命中 3 条 ============
+  进上下文: 502#e6559e1dc8  score=6  L1-4
+  进上下文: 502#6fd2801f6e  score=3  L5-8
+  进上下文: 502#085d35fff5  score=3  L9-12
+  [答案] 部署后 502 排查：先确认问题边界——502 表示网关拿到了非法响应……
+  [引用] ['502#6fd2801f6e', '502#085d35fff5']
+```
+
+- 我的预测成立，你的落空：`TOP_K=1` 只把标题段（L1-4，无正文要点）喂给模型，模型按「材料不足」拒答——**R2 的主验收命令自己就失败了**。
+- 为什么"后续再调整"不成立：R2 没有 false-reject 验收，`TOP_K=1` 造成的拒答在 R2 里不会被任何验收项发现；你等的"出现问题"信号不存在。
+- 实验文件：`experiments/topk_probe.py`（一次性，不改 `src/ask.py`）。
+
+## 2026-11-12 TOP_K 依据收集 + 接口 500
+
+- 库规模：`502.md` 6 段/449 字，`permissions.md` 5 段/315 字，共 11 段。
+- 同题「部署后 502 怎么排查」命中 5 段，其中 4 段**同分（score=3）**；标题段 score=6。
+
+```text
+TOP_K= 1: 1 段, prompt 172 字 ≈ 86 tokens
+TOP_K= 3: 3 段, prompt 385 字 ≈ 192 tokens
+TOP_K= 5: 5 段, prompt 559 字 ≈ 279 tokens
+TOP_K= 6/11: 仍 5 段, prompt 559 字（无第 6 段可进）
+```
+
+- 结论 1：「省 token」不成立——K=1 到 K=5 只差 ~193 tokens，成本差可忽略。
+- 结论 2：截断点落在**同分群**里（4 段并列 score=3），K=3 切掉的不是弱证据，而是按 `doc_id` 排序随机胜出的正文段。
+- 未验证：`TOP_K` 变大是否会让引用变散——连续 4 次请求（K=3/4/5/6）全部 `HTTP 500`，无法取证。之前 K=1、K=3 成功过，判断是上游抖动而非 K 造成。
+
+```text
+$ python3 -m experiments.topk_probe "部署后 502 怎么排查" 3 4 5
+src.chat.ChatError: 接口返回 HTTP 500，请检查模型名或额度。
+```
+
+- 该假设（K 大 → 引用散）按 §4.7 只能标 `假设`，待接口恢复用同一命令证伪。
+
+## 2026-11-15 R2 ACCEPTED 复核（未提交，等你核）
+
+```text
+$ python3 -m unittest discover -s tests
+Ran 37 tests in 9.084s
+
+OK
+```
+
+- 你原话选择：R2 通过，先不提交，等你再核。
+- 状态变更只动文档：`R2 开发 READY → ACCEPTED`；学习仍 `OPEN`（DP-R2-1 理由未过，DEC-02 只到 `DECIDED`）。
+- 未提交清单（commit 前勿丢）：`.env.example`、`AGENTS.md`（base_url 改 https 域名）、4 个 `docs/learning/*.md`、`experiments/topk_probe.py`。
+- 遗留不可取证项：`TOP_K` 变大是否让引用变散，仍卡在上游 HTTP 500（见上一条）。

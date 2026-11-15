@@ -141,7 +141,7 @@ docs/architecture.md # 设计取舍 DEC 全文
 
 ## 7. 工程与安全
 
-- 模型 API：OpenAI 兼容接口，base_url `https://ds.api.binyu.org/v1`（`/chat/completions`，Bearer Token）。
+- 模型 API：OpenAI 兼容接口，base_url `https://wb.api.binyu.org/v1`（`/chat/completions`，Bearer Token）。
 - Token 只放 `.env`，不得写进代码、文档或提交仓库。
 - 目录：`src/`、`tests/`、`tests/scenarios/`、`experiments/`、`docs/learning/`。
 - 复杂度顺序：标准库 → 最小实现 → 真实问题加抽象 → 收益明确引框架。

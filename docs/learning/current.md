@@ -2,14 +2,14 @@
 
 ## 接力卡（新对话先读）
 
-- 当前：R1 ACCEPTED；R2 开发 `VERIFIED`（等我说「r2通过」），学习 `OPEN`（DP-R2-1 理由未过）
+- 当前：R1 ACCEPTED；R2 开发 `ACCEPTED`（2026-11-15 我确认），学习 `OPEN`（DP-R2-1 理由未过）
 - 模式：「需求驱动开发 + 决策前置」，旧 L0–L3 / 复习债作废，不补考
-- 上一条证据：R2 真实 CLI 三跑（正常 2 条引用可回查 / 零命中拒答 / 有命中但答不了拒答）+ ingest 回归 + 37 单测 OK
-- 上一条代码：`src/ask.py` + `tests/test_ask.py`；`TOP_K = 3` 仍是占位值，无业务依据
-- 下一步：问我 DP-R2-2（`TOP_K` 先取值还是等 R4）→ 再定 R2 是否 ACCEPTED、是否 commit
+- 上一条证据：R2 真实 CLI 三跑（正常 2 条引用可回查 / 零命中拒答 / 有命中但答不了拒答）+ ingest 回归；2026-11-15 复跑 37 单测 OK
+- 上一条代码：`src/ask.py` + `tests/test_ask.py`；`TOP_K = 3` 仍是占位值，依据见 evidence.md（K=1 会误拒答）
+- 下一步：R2 代码/文档**未提交**（你说先不提交，等再核）→ 你核完我 commit；之后 R3（权限过滤）先回 DRAFT 补验收项再进 READY，不在本轮开
 - 不要做：不写权限/多轮/API/向量库；不改 `ingest.py` 契约、`chat.py`、`structured.py`
-- 待复习：无。DEC-01 仍 `DECIDED`，靠 R2 同类决策判；DEC-02 理由未过，已记 decisions.md
-- 未提交：R1/R2 代码与协议重写还在工作区未 commit，等你发话
+- 待复习：无。DEC-01、DEC-02 均停在 `DECIDED`（R2 的引用理由未过），等 R4 检索判据那类决策再判 `TRANSFERRED`
+- 已提交：db62642（R2 收口 + TOP_K 取证）、f13730c（R1/R2 代码 + 协议重写）；工作区干净
 
 ## R1 文档入库 + 幂等重建（ACCEPTED）
 
@@ -17,7 +17,7 @@
 - 结果：新增 11 chunk；二次执行「无变更，总计 11 chunk」；10 个单测通过（unittest）
 - 学习：DEC-01 内容哈希定身份，`DECIDED`（你的「看行号」预测被实测推翻）
 
-## R2 引用问答 + 拒答（VERIFIED，待 ACCEPTED）
+## R2 引用问答 + 拒答（ACCEPTED，学习 OPEN）
 
 - 场景：S1，`python3 -m src.ask "部署后 502 怎么排查" --user alice`
 - 开发目标：回答关键结论带 `doc_id#chunk_id`；无依据时明确拒答
