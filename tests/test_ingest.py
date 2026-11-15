@@ -8,6 +8,10 @@ import unittest
 from src.ingest import IngestError, run, split_chunks
 
 
+def write_acl(root, entries):
+    return write(root, "acl.json", json.dumps(entries, ensure_ascii=False))
+
+
 def write(root, name, text):
     path = Path(root) / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -42,6 +46,8 @@ class IngestTest(unittest.TestCase):
         self.index = Path(self.tmp.name) / "index.json"
         write(self.root, "a.md", "# A\n\n这是 A 文档的第一段内容。\n\n## A2\n\n这是 A 文档的第二段内容。")
         write(self.root, "b.md", "# B\n\n这是 B 文档的内容，同样足够长。")
+        write_acl(self.root, {"a": {"team": "ops", "owner": "alice"},
+                              "b": {"team": "all", "owner": "alice"}})
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -97,6 +103,34 @@ class IngestTest(unittest.TestCase):
     def test_missing_dir_raises(self):
         with self.assertRaises(IngestError):
             run(Path(self.tmp.name) / "nope", "alice", self.index)
+
+    def test_document_without_acl_is_skipped(self):
+        write(self.root, "c.md", "# C\n\n这篇没有登记 ACL 的文档。")
+        stats = run(self.root, "alice", self.index)
+        self.assertIn(("c.md", "acl.json 未登记，跳过（team 未知）"), stats["skipped"])
+        docs = json.loads(self.index.read_text(encoding="utf-8"))["docs"]
+        self.assertNotIn("c", docs)
+
+    def test_removing_acl_entry_prunes_doc_from_index(self):
+        run(self.root, "alice", self.index)
+        write_acl(self.root, {"a": {"team": "ops", "owner": "alice"}})
+        stats = run(self.root, "alice", self.index, )
+        self.assertEqual(stats["pruned"], ["b"])
+        docs = json.loads(self.index.read_text(encoding="utf-8"))["docs"]
+        self.assertEqual(sorted(docs), ["a"])
+
+    def test_acl_only_change_rewrites_chunk_meta_without_changing_ids(self):
+        run(self.root, "alice", self.index)
+        before = json.loads(self.index.read_text(encoding="utf-8"))
+        old_ids = [c["chunk_id"] for c in before["docs"]["a"]["chunks"]]
+        write_acl(self.root, {"a": {"team": "sre", "owner": "alice"},
+                              "b": {"team": "all", "owner": "alice"}})
+        stats = run(self.root, "alice", self.index)
+        after = json.loads(self.index.read_text(encoding="utf-8"))
+        self.assertEqual(stats["acl_rewritten"], 1)
+        self.assertEqual(stats["changed"], [])
+        self.assertEqual([c["chunk_id"] for c in after["docs"]["a"]["chunks"]], old_ids)
+        self.assertEqual({c["team"] for c in after["docs"]["a"]["chunks"]}, {"sre"})
 
     def test_user_change_updates_meta_without_rebuilding(self):
         run(self.root, "alice", self.index)

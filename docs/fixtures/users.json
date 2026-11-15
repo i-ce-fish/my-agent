@@ -1,0 +1,5 @@
+{
+  "alice": ["ops"],
+  "bob": ["all"],
+  "dave": ["sre", "ops"]
+}

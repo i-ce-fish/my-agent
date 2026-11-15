@@ -270,3 +270,93 @@ OK
 - 状态变更只动文档：`R2 开发 READY → ACCEPTED`；学习仍 `OPEN`（DP-R2-1 理由未过，DEC-02 只到 `DECIDED`）。
 - 未提交清单（commit 前勿丢）：`.env.example`、`AGENTS.md`（base_url 改 https 域名）、4 个 `docs/learning/*.md`、`experiments/topk_probe.py`。
 - 遗留不可取证项：`TOP_K` 变大是否让引用变散，仍卡在上游 HTTP 500（见上一条）。
+
+## 2026-11-15 R3 基线失败（权限过滤不存在）
+
+```text
+$ python3 -m src.ask "文档的 team 字段决定谁可以检索到它吗" --user bob
+[答案] 是，文档的 team 字段决定谁可以检索到它（[]）。检索时也会先按团队过滤文档，未授权文档不进入上下文（[]）。
+[引用]
+- permissions#964f0eef33  permissions.md  L9-12
+- permissions#6939c18a75  permissions.md  L5-8
+```
+
+- 失败点：bob 拿到全文 + 引用；`--user` 只写进 trace，`retrieve()` 完全不看 user。索引 `user` 字段是**入库人**（alice），不是文档 ACL。
+- 顺带观察（不在 R3 范围，不改）：答案里的内联引用被渲染成 `（[]）`，硬一致性校验通过但空标记外露——R2 已 ACCEPTED，记为已知瑕疵。
+
+## 2026-11-15 R3 实现后取证（权限过滤生效）
+
+你的预测：`--user bob` 会打印「拒答」。实际：`[无可见资料]`，退出码 3 —— 预测落空，记 decisions.md。
+
+```text
+$ python3 -m src.ask "部署后 502 怎么排查" --user alice
+[答案] 部署后 502 排查步骤：……（略）
+[引用]
+- 502#6fd2801f6e  502.md  L5-8
+- 502#085d35fff5  502.md  L9-12
+exit=0
+
+$ python3 -m src.ask "部署后 502 怎么排查" --user bob
+[无可见资料] 当前身份没有可见资料（引用：无）
+exit=3
+
+$ python3 -m src.ask "部署后 502 怎么排查" --user carol
+[无可见资料] 当前身份没有可见资料（引用：无）
+exit=3
+
+$ python3 -m src.ask "公司年会在哪办" --user alice          # R2 回归：零命中仍拒答
+[拒答] 库里没有命中任何材料（引用：无）
+exit=2
+```
+
+权限矩阵（不联网、确定性，`search()` 直出）：
+
+```text
+alice  teams=['ops']        502 题: 可见 502×3  拦下 0
+bob    teams=['all']        502 题: 可见 []     拦下 5
+carol  teams=[]             502 题: 可见 []     拦下 5
+dave   teams=['ops','sre']  发布题: 可见 runbook+502×2 拦下 0   ← 多团队取并集
+```
+
+第二层交叉校验（把索引里 502 的 team 副本篡改成 `all`，再用临时索引跑）：
+
+```text
+$ python3 -m src.ask "部署后 502 怎么排查" --user bob --index /tmp/index-tampered.json
+[无可见资料] exit=3
+trace: acl_dropped=[{ref: 502#e6559e1dc8, why: acl_deny}, ...]      ← 第一层放行，第二层拦下
+$ python3 -m src.ask "部署后 502 怎么排查" --user alice --index /tmp/index-tampered.json
+[无可见资料] exit=3
+trace: acl_dropped=[{ref: 502#..., why: acl_mismatch}, ...]          ← 副本与真源失同步被抓到
+```
+
+只改 `acl.json`、不动正文（DEC-03 的故障口）：
+
+```text
+acl.json: 502 -> sre 后
+$ python3 -m src.ingest docs/fixtures --user alice
+[入库] 权限表变更：重写 1 篇的 chunk 元数据（chunk_id 不变）
+$ python3 -m src.ask "部署后 502 怎么排查" --user alice
+[无可见资料] exit=3                                                   ← 立刻失去权限，无残留
+```
+
+回归与变更面：
+
+```text
+$ python3 -m src.ingest docs/fixtures --user alice     # 首次重建 v2
+[入库] 变更 3 篇：新增 15 chunk，移除 0，总计 15 chunk
+$ python3 -m src.ingest docs/fixtures --user alice     # 幂等
+[入库] 无变更，总计 15 chunk（重复执行不重复建索引）
+$ python3 -m src.ask "部署后 502 怎么排查" --user alice # 旧 v1 索引直接用
+[提问] 失败：索引版本不兼容，请删除后重建      exit=1
+$ python3 -m unittest discover -s tests
+Ran 56 tests in 9.098s  OK
+```
+
+- 引用证据未被打断：`502`/`permissions` 重建后 chunk_id 与 v1 索引逐条相同（脚本比对输出「引用证据保持一致」）。
+- 已知残留：`bob` 问 runbook 题时，因 `permissions.md`（team=all）恰好有命中，结果是「拒答」而非「无可见资料」——这是有意的，避免从文案反推未授权文档是否存在。
+- 未提交：`src/authz.py`、`tests/test_authz.py`、`docs/fixtures/{acl,users,runbook}`、`src/{ingest,ask}.py`、`tests/test_{ask,ingest}.py`、索引与文档更新。
+
+## 2026-11-15 R3 ACCEPTED
+
+- 你说「r3.」，我按“R3 通过”处理：开发 `VERIFIED → ACCEPTED`；学习仍 `OPEN`（DEC-03/04/05 理由部分通过，`TRANSFERRED` 要等换约束重做同类判断）。
+- M2（R3+R4）还差 R4；R4 未进 READY，需要先细化的验收：Recall@K 口径、混合检索的判据（关键词 vs 向量 vs 重排各自的失效点）。

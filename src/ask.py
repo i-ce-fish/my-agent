@@ -9,6 +9,8 @@ import time
 import uuid
 from urllib import error, request
 
+from src.authz import (AuthzError, DEFAULT_ACL, DEFAULT_USERS, can_view,
+                      load_acl, load_users, teams_of)
 from src.chat import ChatError, load_config
 from src.ingest import DEFAULT_INDEX, load_index
 
@@ -16,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TRACE_PATH = ROOT / "trace.jsonl"
 TOP_K = 3
 REJECT_TEXT = "拒答"
+NO_ACCESS_TEXT = "无可见资料"
 
 CITATION_RE = re.compile(r"([A-Za-z0-9_\-/\.]+)#([0-9a-f]{10})")
 ASCII_TERM_RE = re.compile(r"[a-z0-9]+")
@@ -50,8 +53,8 @@ def score_chunk(chunk, words, bigrams):
     return score
 
 
-def retrieve(index, question, top_k=TOP_K):
-    """朴素关键词命中排序：只返回有命中的 chunk，分数高在前。"""
+def rank_hits(index, question):
+    """不带权限的排序：命中、打分、排序。权限过滤不在这层决定。"""
     words, bigrams = terms(question)
     if not words and not bigrams:
         return []
@@ -69,10 +72,51 @@ def retrieve(index, question, top_k=TOP_K):
                         "line_end": chunk["line_end"],
                         "text": chunk["text"],
                         "score": score,
+                        "team": chunk.get("team"),
+                        "owner": chunk.get("owner"),
                     }
                 )
     hits.sort(key=lambda hit: (-hit["score"], hit["doc_id"], hit["line_start"]))
-    return hits[:top_k]
+    return hits
+
+
+def search(index, question, teams=(), top_k=TOP_K):
+    """第一层过滤：按索引里 chunk 的 team 副本筛，未登记 team 的 chunk 一律不可见。
+
+    返回 (可见命中, 被权限拦下的命中数)。拦下的只给计数，不给任何内容。
+    """
+    visible, blocked = [], 0
+    for hit in rank_hits(index, question):
+        entry = {"team": hit["team"]} if hit["team"] else None
+        if can_view(entry, teams):
+            visible.append(hit)
+        else:
+            blocked += 1
+    return visible[:top_k], blocked
+
+
+def retrieve(index, question, teams=(), top_k=TOP_K):
+    """便利函数：只要可见命中。"""
+    return search(index, question, teams, top_k)[0]
+
+
+def verify_acl(hits, teams, acl):
+    """第二层：拿 acl.json 真源复核，顺带抓「索引副本与真源不一致」。
+
+    返回 (保留的命中, 被丢弃的记录)。丢弃原因是 acl_deny 或 acl_mismatch。
+    """
+    kept, dropped = [], []
+    for hit in hits:
+        ref = f"{hit['doc_id']}#{hit['chunk_id']}"
+        entry = acl.get(hit["doc_id"])
+        if not can_view(entry, teams):
+            dropped.append({"ref": ref, "why": "acl_deny"})
+            continue
+        if entry["team"] != hit.get("team"):
+            dropped.append({"ref": ref, "why": "acl_mismatch"})
+            continue
+        kept.append(hit)
+    return kept, dropped
 
 
 def build_messages(question, hits):
@@ -151,9 +195,15 @@ def strip_citation_marks(answer):
     return text.strip()
 
 
-def answer_question(index, question, complete):
-    """complete(messages) -> str。返回 {status, answer, citations, ...}。"""
-    hits = retrieve(index, question)
+def answer_question(index, question, complete, teams=(), acl=None):
+    """complete(messages) -> str。返回 {status, answer, citations, ...}。
+
+    status: answer / reject（库里没有）/ deny（有命中但没权限）。
+    """
+    hits, blocked = search(index, question, teams)
+    dropped = []
+    if acl is not None:
+        hits, dropped = verify_acl(hits, teams, acl)
     started = time.time()
     result = {
         "question": question,
@@ -161,10 +211,22 @@ def answer_question(index, question, complete):
             {"ref": f"{h['doc_id']}#{h['chunk_id']}", "score": h["score"]} for h in hits
         ],
         "invalid_refs": [],
+        "acl_blocked": blocked,
+        "acl_dropped": dropped,
         "latency_ms": 0,
     }
     if not hits:
-        result.update(status="reject", answer=REJECT_TEXT, citations=[], reason="库里没有命中任何材料")
+        if blocked or dropped:
+            result.update(
+                status="deny",
+                answer=NO_ACCESS_TEXT,
+                citations=[],
+                reason="当前身份没有可见资料",
+            )
+        else:
+            result.update(
+                status="reject", answer=REJECT_TEXT, citations=[], reason="库里没有命中任何材料"
+            )
         return result
 
     raw = complete(build_messages(question, hits))
@@ -189,6 +251,9 @@ def answer_question(index, question, complete):
 
 def format_human(result):
     lines = []
+    if result["status"] == "deny":
+        lines.append(f"[{NO_ACCESS_TEXT}] {result['reason']}（引用：无）")
+        return "\n".join(lines)
     if result["status"] == "reject":
         lines.append(f"[拒答] {result['reason']}（引用：无）")
         return "\n".join(lines)
@@ -201,17 +266,20 @@ def format_human(result):
     return "\n".join(lines)
 
 
-def write_trace(path, result, user, model):
+def write_trace(path, result, user, model, teams=()):
     record = {
         "trace_id": uuid.uuid4().hex[:12],
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "user": user,
+        "teams": sorted(teams),
         "model": model,
         "question": result["question"],
         "retrieved": result["retrieved"],
         "status": result["status"],
         "citations": [f"{h['doc_id']}#{h['chunk_id']}" for h in result["citations"]],
         "invalid_refs": result["invalid_refs"],
+        "acl_blocked": result["acl_blocked"],
+        "acl_dropped": result["acl_dropped"],
         "latency_ms": result["latency_ms"],
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -225,6 +293,10 @@ def main(argv=None):
     parser.add_argument("--user", required=True, help="提问人")
     parser.add_argument("--index", type=Path, default=DEFAULT_INDEX, help="索引文件路径")
     parser.add_argument("--trace", type=Path, default=TRACE_PATH, help="trace JSONL 路径")
+    parser.add_argument(
+        "--users", type=Path, default=DEFAULT_USERS, help="用户表，默认 docs/fixtures/users.json"
+    )
+    parser.add_argument("--acl", type=Path, default=DEFAULT_ACL, help="权限表 acl.json")
     args = parser.parse_args(argv)
 
     if not args.index.exists():
@@ -232,18 +304,23 @@ def main(argv=None):
         return 1
     try:
         index = load_index(args.index)
+        users = load_users(args.users)
+        acl = load_acl(args.acl)
+        teams = teams_of(users, args.user)
         config = load_config(ROOT / ".env")
         result = answer_question(
-            index, args.question, lambda messages: chat_completion(config, messages)
+            index, args.question, lambda messages: chat_completion(config, messages), teams, acl
         )
-    except Exception as exc:  # ChatError / IngestError 都转成可展示的一行
+    except Exception as exc:  # ChatError / IngestError / AuthzError 都转成可展示的一行
         message = str(exc) if str(exc) else exc.__class__.__name__
         print(f"[提问] 失败：{message}", file=sys.stderr)
         return 1
 
     print(format_human(result))
-    write_trace(args.trace, result, args.user, config["OPENAI_MODEL"])
-    return 0 if result["status"] == "answer" else 2
+    write_trace(args.trace, result, args.user, config["OPENAI_MODEL"], teams)
+    if result["status"] == "answer":
+        return 0
+    return 3 if result["status"] == "deny" else 2
 
 
 if __name__ == "__main__":

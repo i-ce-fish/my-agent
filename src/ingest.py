@@ -8,12 +8,15 @@ from pathlib import Path
 import sys
 import tempfile
 
+from src.authz import AuthzError, acl_fingerprint, load_acl
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_INDEX = ROOT / "index.json"
 CHUNK_MAX_CHARS = 400
 CHUNK_MIN_CHARS = 10
-INDEX_VERSION = 1
+INDEX_VERSION = 2
+ACL_NAME = "acl.json"
 
 
 class IngestError(Exception):
@@ -118,37 +121,81 @@ def write_index(path, data):
         raise
 
 
-def run(root, user, index_path):
+def run(root, user, index_path, acl_path=None):
     if not root.is_dir():
         raise IngestError(f"目录不存在：{root}")
+    acl_path = Path(acl_path) if acl_path else root / ACL_NAME
+    try:
+        acl = load_acl(acl_path)
+    except AuthzError as exc:
+        raise IngestError(str(exc)) from None
+    fingerprint = acl_fingerprint(acl_path)
+
     md_files = sorted(p for p in root.rglob("*.md") if p.is_file())
     if not md_files:
         raise IngestError(f"目录下没有 .md 文件：{root}")
 
     index = load_index(index_path)
-    stats = {"scanned": len(md_files), "changed": [], "added": 0, "removed": 0, "skipped": []}
-    docs = dict(index["docs"])
+    stats = {
+        "scanned": len(md_files),
+        "changed": [],
+        "added": 0,
+        "removed": 0,
+        "skipped": [],
+        "acl_rewritten": 0,
+    }
+    # 每次都由「文档树 + acl.json」重新生成：已删除的文档、被删掉 ACL 条目的文档
+    # 都不会留在索引里，避免旧 team 副本残留造成越权。
+    docs = {}
     for path in md_files:
         doc_id = doc_id_for(path, root)
+        entry = acl.get(doc_id)
+        if entry is None:
+            stats["skipped"].append(
+                (str(path.relative_to(root)), f"acl.json 未登记，跳过（team 未知）")
+            )
+            continue
         try:
             doc = build_doc(path, root)
         except (IngestError, UnicodeDecodeError) as exc:
             reason = str(exc) if isinstance(exc, IngestError) else "不是 UTF-8 文本"
             stats["skipped"].append((str(path.relative_to(root)), reason))
             continue
-        old = docs.get(doc_id)
-        if old and _chunk_ids(old) == _chunk_ids(doc):
-            continue
+        for chunk in doc["chunks"]:
+            chunk["team"] = entry["team"]
+            chunk["owner"] = entry["owner"]
+        old = index["docs"].get(doc_id)
         old_ids, new_ids = set(_chunk_ids(old)), set(_chunk_ids(doc))
         stats["added"] += len(new_ids - old_ids)
         stats["removed"] += len(old_ids - new_ids)
-        stats["changed"].append(doc_id)
+        if old and _chunk_ids(old) == _chunk_ids(doc):
+            if _acl_of(old) != (entry["team"], entry["owner"]):
+                stats["acl_rewritten"] += 1
+        else:
+            stats["changed"].append(doc_id)
         docs[doc_id] = doc
 
-    if stats["changed"] or index["user"] != user:
-        write_index(index_path, {"version": INDEX_VERSION, "user": user, "docs": docs})
+    gone = set(index["docs"]) - set(docs)
+    if gone:
+        stats["removed"] += sum(len(index["docs"][d]["chunks"]) for d in gone)
+        stats["pruned"] = sorted(gone)
+    else:
+        stats["pruned"] = []
+
+    acl_drift = index.get("acl_fingerprint") not in (None, fingerprint)
+    if stats["changed"] or gone or acl_drift or index["user"] != user:
+        write_index(
+            index_path,
+            {
+                "version": INDEX_VERSION,
+                "user": user,
+                "acl_fingerprint": fingerprint,
+                "docs": docs,
+            },
+        )
     stats["total_chunks"] = sum(len(d["chunks"]) for d in docs.values())
     stats["index_path"] = index_path
+    stats["acl_path"] = acl_path
     return stats
 
 
@@ -156,27 +203,40 @@ def _chunk_ids(doc):
     return [c["chunk_id"] for c in doc["chunks"]] if doc else []
 
 
+def _acl_of(doc):
+    """同一文档内所有 chunk 的 (team, owner)；空文档返回空元组。"""
+    if not doc or not doc["chunks"]:
+        return ()
+    first = doc["chunks"][0]
+    return (first.get("team"), first.get("owner"))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="Markdown 目录，例如 docs/fixtures")
     parser.add_argument("--user", required=True, help="登记人，写入索引元数据")
     parser.add_argument("--index", type=Path, default=DEFAULT_INDEX, help="索引文件路径")
+    parser.add_argument("--acl", type=Path, default=None, help="权限表，默认 <root>/acl.json")
     args = parser.parse_args(argv)
 
     try:
-        stats = run(args.root, args.user, args.index)
+        stats = run(args.root, args.user, args.index, args.acl)
     except IngestError as exc:
         print(f"[入库] 失败：{exc}", file=sys.stderr)
         return 1
 
     print(f"[入库] 扫描 {stats['scanned']} 个 md 文件，user={args.user}")
+    if stats["pruned"]:
+        print(f"[入库] 移出索引 {len(stats['pruned'])} 篇：{', '.join(stats['pruned'])}（文档或 ACL 条目已删除）")
+    if stats["acl_rewritten"]:
+        print(f"[入库] 权限表变更：重写 {stats['acl_rewritten']} 篇的 chunk 元数据（chunk_id 不变）")
     if stats["changed"]:
         print(
             f"[入库] 变更 {len(stats['changed'])} 篇："
             f"新增 {stats['added']} chunk，移除 {stats['removed']}，"
             f"总计 {stats['total_chunks']} chunk"
         )
-    else:
+    elif not stats["pruned"] and not stats["acl_rewritten"]:
         print(f"[入库] 无变更，总计 {stats['total_chunks']} chunk（重复执行不重复建索引）")
     for name, reason in stats["skipped"]:
         print(f"[入库] 跳过 {name}：{reason}")
