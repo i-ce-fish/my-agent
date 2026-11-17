@@ -95,3 +95,13 @@ chunk 长度：max=106  min=37  中位=65
 - 重审条件：接真实认证（登录/SSO）时，`users.json` 换成认证源，DP 结论不变但要重跑 R3 异常项；若需要「一人多团队取并集」之外的规则（如 deny 优先），退回 DRAFT 立新 DP。
 - 证据：2026-11-15 实测（evidence.md）。alice 有答案 exit 0，bob exit 3，carol（未登记）exit 3；`dave(sre+ops)` 能看到 runbook（sre）与 502（ops），并集生效。
 - 状态：`DECIDED`（理由部分通过，见 decisions.md）。
+
+## DEC-06：`public` 与 `all` 分开——`all` 需要身份，`public` 不需要
+
+- 语境：R3 验收只测了 502（ops 团队），漏了「未登记用户 + `team=all` 文档」这条路径：carol 能读到 `permissions.md`，与 `authz.py` 里「未登记用户看不到任何文档」的注释自相矛盾。
+- 备选：① `all` 就是公开文档，访客也能读 ② 新增 `public` 表示对所有人公开，`all` 改为「对所有已登记身份公开」 ③ 访客一律拒绝，连公开文档也不给。
+- 选择：②。否决 ①：把「有身份」和「无身份」混成一个可见性，等于取消访客与成员的区别，注释与行为必须二选一地撒谎；否决 ③：公告类文档（值班、停机窗口）本来就是给访客看的，全拒会把业务需求打回去。你的原话：「这里你应该把 all 和 public 分开，all 仅对拥有身份的人公开，public 对所有未知用户公开」。
+- 硬约束：`can_view()` 三态——`public` 短路放行（含 `ANONYMOUS`）；`all` 要求 `viewer.known` 为真；其余按团队交集。身份解析统一走 `viewer_of(users, user)`（`known = user in users`），trace 记 `known`，禁止各处自行判断「用户是否存在」。
+- 重审条件：接真实认证后 `known` 改由认证结果（token 是否有效）决定，`public` 语义不变；若需要「按部门公开」这类中间态，退回 DRAFT 立新 DP。
+- 证据：2026-11-17 实测——carol 读 `notice`（public）正常出答案，读 `permissions`（all）得「无可见资料」；bob 读 `permissions` 正常；61 个单测通过。
+- 状态：`DECIDED`。

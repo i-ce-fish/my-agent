@@ -360,3 +360,44 @@ Ran 56 tests in 9.098s  OK
 
 - 你说「r3.」，我按“R3 通过”处理：开发 `VERIFIED → ACCEPTED`；学习仍 `OPEN`（DEC-03/04/05 理由部分通过，`TRANSFERRED` 要等换约束重做同类判断）。
 - M2（R3+R4）还差 R4；R4 未进 READY，需要先细化的验收：Recall@K 口径、混合检索的判据（关键词 vs 向量 vs 重排各自的失效点）。
+
+## 2026-11-17 拆 `all` / `public`（DEC-06）
+
+```text
+$ python3 -m src.ingest docs/fixtures --user alice
+[入库] 扫描 4 个 md 文件，user=alice
+[入库] 变更 1 篇：新增 3 chunk，移除 0，总计 18 chunk
+
+$ python3 -m src.ask "本周值班怎么安排" --user carol      # public
+[答案] 本周值班由基础设施组轮值。交接时间是每天上午十点。
+[引用]
+- notice#bbc32712ec  notice.md  L5-8
+exit=0
+
+$ python3 -m src.ask "权限按什么粒度授权" --user carol    # all，访客不可见
+[无可见资料] 当前身份没有可见资料（引用：无）
+exit=3
+
+$ python3 -m src.ask "权限按什么粒度授权" --user bob      # all，已登记可见
+[答案] 权限按团队授权。
+[引用]
+- permissions#6939c18a75  permissions.md  L5-8
+exit=0
+```
+
+4 身份 × 3 题矩阵（`known` 为真才吃 `all`）：
+
+```text
+alice known=True  teams=['ops']         502→answer 权限题→answer 值班题→answer(拦1)
+bob   known=True  teams=['all']         502→deny   权限题→answer 值班题→answer
+carol known=False teams=[]              502→deny   权限题→deny   值班题→answer
+dave  known=True  teams=['ops','sre']   502→answer 权限题→answer 值班题→answer
+```
+
+```text
+$ python3 -m unittest discover -s tests
+Ran 61 tests in 9.099s  OK
+```
+
+- 已知残留（R2 遗留，未修）：bob 的答案里出现 `（[]）`——模型自带的方括号引用未被 `CITATION_RE` 匹配，`strip_citation_marks` 只清掉圆括号对。
+- R3 状态：`ACCEPTED → VERIFIED`，等你复认后再改回。

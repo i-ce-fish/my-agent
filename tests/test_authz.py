@@ -6,7 +6,8 @@ import tempfile
 import unittest
 
 from src.ask import answer_question, search, verify_acl
-from src.authz import AuthzError, can_view, load_acl, load_users, teams_of
+from src.authz import (ANONYMOUS, AuthzError, Viewer, can_view, load_acl,
+                       load_users, teams_of, viewer_of)
 from src.ingest import IngestError, run
 
 
@@ -36,6 +37,34 @@ INDEX = {
                 }
             ],
         },
+        "notice": {
+            "source": "docs/fixtures/notice.md",
+            "lines": 4,
+            "chunks": [
+                {
+                    "chunk_id": "cccccccccc",
+                    "line_start": 1,
+                    "line_end": 2,
+                    "text": "## 值班安排\n本周值班由基础设施组轮值，交接时间每天上午十点。",
+                    "team": "public",
+                    "owner": "alice",
+                }
+            ],
+        },
+        "permissions": {
+            "source": "docs/fixtures/permissions.md",
+            "lines": 4,
+            "chunks": [
+                {
+                    "chunk_id": "dddddddddd",
+                    "line_start": 1,
+                    "line_end": 2,
+                    "text": "## 权限粒度\n权限按团队授权，用户属于一个或多个团队。",
+                    "team": "all",
+                    "owner": "bob",
+                }
+            ],
+        },
         "runbook": {
             "source": "docs/fixtures/runbook.md",
             "lines": 4,
@@ -55,8 +84,14 @@ INDEX = {
 ACL = {
     "502": {"team": "ops", "owner": "alice"},
     "runbook": {"team": "sre", "owner": "dave"},
+    "notice": {"team": "public", "owner": "alice"},
+    "permissions": {"team": "all", "owner": "bob"},
 }
 USERS = {"alice": ["ops"], "bob": ["all"], "dave": ["sre", "ops"]}
+ALICE = viewer_of(USERS, "alice")
+BOB = viewer_of(USERS, "bob")
+DAVE = viewer_of(USERS, "dave")
+CAROL = viewer_of(USERS, "carol")
 
 
 class IdentityTest(unittest.TestCase):
@@ -66,38 +101,46 @@ class IdentityTest(unittest.TestCase):
     def test_unknown_user_has_no_teams_and_does_not_raise(self):
         self.assertEqual(teams_of(USERS, "carol"), set())
 
-    def test_all_team_is_visible_to_everyone(self):
-        self.assertTrue(can_view({"team": "all"}, set()))
-        self.assertFalse(can_view({"team": "ops"}, {"all"}))
-        self.assertTrue(can_view({"team": "ops"}, {"ops"}))
+    def test_public_team_is_visible_to_everyone_including_visitors(self):
+        self.assertTrue(can_view({"team": "public"}, CAROL))
+        self.assertTrue(can_view({"team": "public"}, ALICE))
+
+    def test_all_team_needs_an_identity(self):
+        self.assertTrue(can_view({"team": "all"}, BOB))
+        self.assertFalse(can_view({"team": "all"}, CAROL))
+        self.assertFalse(can_view({"team": "all"}, ANONYMOUS))
+
+    def test_team_membership_still_applies(self):
+        self.assertFalse(can_view({"team": "ops"}, BOB))
+        self.assertTrue(can_view({"team": "ops"}, ALICE))
 
     def test_unregistered_doc_is_never_visible(self):
-        self.assertFalse(can_view(None, {"ops", "all", "sre"}))
+        self.assertFalse(can_view(None, DAVE))
 
 
 class TwoLayerTest(unittest.TestCase):
     def test_first_layer_hides_other_teams_and_counts_them(self):
-        hits, blocked = search(INDEX, "部署后 502 怎么排查", {"all"})
+        hits, blocked = search(INDEX, "部署后 502 怎么排查", BOB)
         self.assertEqual(hits, [])
         self.assertEqual(blocked, 1)
 
     def test_union_of_teams_is_allowed(self):
-        hits, blocked = search(INDEX, "灰度发布 监控", {"sre", "ops"})
+        hits, blocked = search(INDEX, "灰度发布 监控", DAVE)
         self.assertEqual([h["doc_id"] for h in hits], ["runbook"])
         self.assertEqual(blocked, 0)
 
     def test_second_layer_drops_hit_when_copy_disagrees_with_acl(self):
-        hits, _ = search(INDEX, "部署后 502 怎么排查", {"ops"})
+        hits, _ = search(INDEX, "部署后 502 怎么排查", ALICE)
         tampered_acl = {"502": {"team": "sre", "owner": "alice"}}
-        kept, dropped = verify_acl(hits, {"ops"}, tampered_acl)
+        kept, dropped = verify_acl(hits, ALICE, tampered_acl)
         self.assertEqual(kept, [])
         self.assertEqual(dropped[0]["why"], "acl_deny")
 
     def test_second_layer_flags_mismatch_between_copy_and_truth(self):
-        hits, _ = search(INDEX, "部署后 502 怎么排查", {"ops"})
+        hits, _ = search(INDEX, "部署后 502 怎么排查", ALICE)
         # acl 说 502 属于 ops，索引副本被篡改成 all → 第一层放行，第二层拦下
         hits[0]["team"] = "all"
-        kept, dropped = verify_acl(hits, {"ops"}, ACL)
+        kept, dropped = verify_acl(hits, ALICE, ACL)
         self.assertEqual(kept, [])
         self.assertEqual(dropped[0]["why"], "acl_mismatch")
 
@@ -107,20 +150,20 @@ class DenyVsRejectTest(unittest.TestCase):
         def boom(_messages):
             raise AssertionError("不该调用模型")
 
-        result = answer_question(INDEX, "部署后 502 怎么排查", boom, set(), ACL)
+        result = answer_question(INDEX, "部署后 502 怎么排查", boom, CAROL, ACL)
         self.assertEqual(result["status"], "deny")
         self.assertEqual(result["answer"], "无可见资料")
         self.assertEqual(result["citations"], [])
         self.assertGreaterEqual(result["acl_blocked"], 1)
 
     def test_deny_text_does_not_leak_titles_or_excerpts(self):
-        result = answer_question(INDEX, "部署后 502 怎么排查", lambda _m: "", set(), ACL)
+        result = answer_question(INDEX, "部署后 502 怎么排查", lambda _m: "", CAROL, ACL)
         blob = json.dumps(result, ensure_ascii=False)
         self.assertNotIn("nginx", blob)
         self.assertNotIn("aaaaaaaaaa", blob)
 
     def test_no_hits_anywhere_still_rejects(self):
-        result = answer_question(INDEX, "公司年会在哪办", lambda _m: "", {"ops"}, ACL)
+        result = answer_question(INDEX, "公司年会在哪办", lambda _m: "", ALICE, ACL)
         self.assertEqual(result["status"], "reject")
         self.assertEqual(result["answer"], "拒答")
 
@@ -129,11 +172,32 @@ class DenyVsRejectTest(unittest.TestCase):
             INDEX,
             "部署后 502 怎么排查",
             lambda _m: "先看 nginx 错误日志（502#aaaaaaaaaa）。",
-            {"ops"},
+            ALICE,
             ACL,
         )
         self.assertEqual(result["status"], "answer")
         self.assertEqual([c["chunk_id"] for c in result["citations"]], ["aaaaaaaaaa"])
+
+
+class PublicVsAllTest(unittest.TestCase):
+    def test_visitor_reads_public_doc(self):
+        result = answer_question(
+            INDEX, "本周值班怎么安排", lambda _m: "由基础设施组轮值（notice#cccccccccc）。", CAROL, ACL
+        )
+        self.assertEqual(result["status"], "answer")
+        self.assertEqual([c["doc_id"] for c in result["citations"]], ["notice"])
+
+    def test_visitor_cannot_read_all_team_doc(self):
+        result = answer_question(INDEX, "权限按什么粒度授权", lambda _m: "不该调用", CAROL, ACL)
+        self.assertEqual(result["status"], "deny")
+        self.assertEqual(result["answer"], "无可见资料")
+
+    def test_registered_user_reads_all_team_doc(self):
+        result = answer_question(
+            INDEX, "权限按什么粒度授权", lambda _m: "按团队授权（permissions#dddddddddd）。", BOB, ACL
+        )
+        self.assertEqual(result["status"], "answer")
+        self.assertEqual([c["doc_id"] for c in result["citations"]], ["permissions"])
 
 
 class AclFileTest(unittest.TestCase):

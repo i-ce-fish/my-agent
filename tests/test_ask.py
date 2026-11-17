@@ -3,6 +3,7 @@
 import unittest
 
 from src.ask import answer_question, retrieve, split_citations, strip_citation_marks, terms
+from src.authz import Viewer
 
 
 def chunk(chunk_id, text, line_start=1, line_end=3, team="ops"):
@@ -16,7 +17,7 @@ def chunk(chunk_id, text, line_start=1, line_end=3, team="ops"):
     }
 
 
-TEAMS = {"ops"}
+VIEWER = Viewer("alice", frozenset({"ops"}), True)
 ACL = {"502": {"team": "ops", "owner": "alice"}, "permissions": {"team": "all", "owner": "bob"}}
 
 
@@ -54,27 +55,27 @@ class TermsTest(unittest.TestCase):
 
 class RetrieveTest(unittest.TestCase):
     def test_hits_are_ranked_by_keyword_overlap(self):
-        hits = retrieve(INDEX, "部署后 502 怎么排查", TEAMS)
+        hits = retrieve(INDEX, "部署后 502 怎么排查", VIEWER)
         self.assertTrue(hits)
         self.assertEqual(hits[0]["doc_id"], "502")
         self.assertGreaterEqual(hits[0]["score"], hits[-1]["score"])
 
     def test_unrelated_question_returns_nothing(self):
-        self.assertEqual(retrieve(INDEX, "公司年会在哪办", TEAMS), [])
+        self.assertEqual(retrieve(INDEX, "公司年会在哪办", VIEWER), [])
 
     def test_empty_question_returns_nothing(self):
-        self.assertEqual(retrieve(INDEX, "？", TEAMS), [])
+        self.assertEqual(retrieve(INDEX, "？", VIEWER), [])
 
 
 class CitationTest(unittest.TestCase):
     def test_valid_and_invented_refs_are_separated(self):
-        hits = retrieve(INDEX, "部署后 502 怎么排查", TEAMS)
+        hits = retrieve(INDEX, "部署后 502 怎么排查", VIEWER)
         valid, invalid = split_citations("先看日志（502#aaaaaaaaaa），再看（502#ffffffffff）", hits)
         self.assertEqual([h["chunk_id"] for h in valid], ["aaaaaaaaaa"])
         self.assertEqual(invalid, ["502#ffffffffff"])
 
     def test_duplicate_ref_kept_once_in_order(self):
-        hits = retrieve(INDEX, "部署后 502 怎么排查", TEAMS)
+        hits = retrieve(INDEX, "部署后 502 怎么排查", VIEWER)
         valid, _ = split_citations(
             "（502#bbbbbbbbbb）第一句（502#aaaaaaaaaa）第二句（502#bbbbbbbbbb）", hits
         )
@@ -91,18 +92,18 @@ class AnswerTest(unittest.TestCase):
         def boom(_messages):
             raise AssertionError("不该调用模型")
 
-        result = answer_question(INDEX, "公司年会在哪办", boom, TEAMS, ACL)
+        result = answer_question(INDEX, "公司年会在哪办", boom, VIEWER, ACL)
         self.assertEqual(result["status"], "reject")
         self.assertEqual(result["citations"], [])
 
     def test_model_rejects_when_material_is_thin(self):
-        result = answer_question(INDEX, "部署后 502 怎么排查", lambda _m: "拒答", TEAMS, ACL)
+        result = answer_question(INDEX, "部署后 502 怎么排查", lambda _m: "拒答", VIEWER, ACL)
         self.assertEqual(result["status"], "reject")
         self.assertEqual(result["citations"], [])
 
     def test_answer_without_citation_falls_back_to_reject(self):
         result = answer_question(
-            INDEX, "部署后 502 怎么排查", lambda _m: "先检查上游进程是否启动。", TEAMS, ACL
+            INDEX, "部署后 502 怎么排查", lambda _m: "先检查上游进程是否启动。", VIEWER, ACL
         )
         self.assertEqual(result["status"], "reject")
         self.assertIn("没有给出任何可核对的引用", result["reason"])
@@ -112,7 +113,7 @@ class AnswerTest(unittest.TestCase):
             INDEX,
             "部署后 502 怎么排查",
             lambda _m: "先看 nginx 错误日志（502#aaaaaaaaaa），再查上游健康（502#bbbbbbbbbb）。",
-            TEAMS,
+            VIEWER,
             ACL,
         )
         self.assertEqual(result["status"], "answer")
@@ -124,7 +125,7 @@ class AnswerTest(unittest.TestCase):
 
     def test_invented_only_citation_rejects(self):
         result = answer_question(
-            INDEX, "部署后 502 怎么排查", lambda _m: "看日志就行（502#ffffffffff）。", TEAMS, ACL
+            INDEX, "部署后 502 怎么排查", lambda _m: "看日志就行（502#ffffffffff）。", VIEWER, ACL
         )
         self.assertEqual(result["status"], "reject")
         self.assertEqual(result["invalid_refs"], ["502#ffffffffff"])

@@ -1,5 +1,6 @@
 {
   "502": {"team": "ops", "owner": "alice"},
   "permissions": {"team": "all", "owner": "bob"},
-  "runbook": {"team": "sre", "owner": "dave"}
+  "runbook": {"team": "sre", "owner": "dave"},
+  "notice": {"team": "public", "owner": "alice"}
 }

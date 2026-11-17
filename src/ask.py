@@ -9,8 +9,8 @@ import time
 import uuid
 from urllib import error, request
 
-from src.authz import (AuthzError, DEFAULT_ACL, DEFAULT_USERS, can_view,
-                      load_acl, load_users, teams_of)
+from src.authz import (ANONYMOUS, AuthzError, DEFAULT_ACL, DEFAULT_USERS,
+                      can_view, load_acl, load_users, viewer_of)
 from src.chat import ChatError, load_config
 from src.ingest import DEFAULT_INDEX, load_index
 
@@ -80,7 +80,7 @@ def rank_hits(index, question):
     return hits
 
 
-def search(index, question, teams=(), top_k=TOP_K):
+def search(index, question, viewer=ANONYMOUS, top_k=TOP_K):
     """第一层过滤：按索引里 chunk 的 team 副本筛，未登记 team 的 chunk 一律不可见。
 
     返回 (可见命中, 被权限拦下的命中数)。拦下的只给计数，不给任何内容。
@@ -88,19 +88,19 @@ def search(index, question, teams=(), top_k=TOP_K):
     visible, blocked = [], 0
     for hit in rank_hits(index, question):
         entry = {"team": hit["team"]} if hit["team"] else None
-        if can_view(entry, teams):
+        if can_view(entry, viewer):
             visible.append(hit)
         else:
             blocked += 1
     return visible[:top_k], blocked
 
 
-def retrieve(index, question, teams=(), top_k=TOP_K):
+def retrieve(index, question, viewer=ANONYMOUS, top_k=TOP_K):
     """便利函数：只要可见命中。"""
-    return search(index, question, teams, top_k)[0]
+    return search(index, question, viewer, top_k)[0]
 
 
-def verify_acl(hits, teams, acl):
+def verify_acl(hits, viewer, acl):
     """第二层：拿 acl.json 真源复核，顺带抓「索引副本与真源不一致」。
 
     返回 (保留的命中, 被丢弃的记录)。丢弃原因是 acl_deny 或 acl_mismatch。
@@ -109,7 +109,7 @@ def verify_acl(hits, teams, acl):
     for hit in hits:
         ref = f"{hit['doc_id']}#{hit['chunk_id']}"
         entry = acl.get(hit["doc_id"])
-        if not can_view(entry, teams):
+        if not can_view(entry, viewer):
             dropped.append({"ref": ref, "why": "acl_deny"})
             continue
         if entry["team"] != hit.get("team"):
@@ -195,15 +195,15 @@ def strip_citation_marks(answer):
     return text.strip()
 
 
-def answer_question(index, question, complete, teams=(), acl=None):
+def answer_question(index, question, complete, viewer=ANONYMOUS, acl=None):
     """complete(messages) -> str。返回 {status, answer, citations, ...}。
 
     status: answer / reject（库里没有）/ deny（有命中但没权限）。
     """
-    hits, blocked = search(index, question, teams)
+    hits, blocked = search(index, question, viewer)
     dropped = []
     if acl is not None:
-        hits, dropped = verify_acl(hits, teams, acl)
+        hits, dropped = verify_acl(hits, viewer, acl)
     started = time.time()
     result = {
         "question": question,
@@ -266,12 +266,13 @@ def format_human(result):
     return "\n".join(lines)
 
 
-def write_trace(path, result, user, model, teams=()):
+def write_trace(path, result, user, model, viewer=ANONYMOUS):
     record = {
         "trace_id": uuid.uuid4().hex[:12],
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "user": user,
-        "teams": sorted(teams),
+        "teams": sorted(viewer.teams),
+        "known": viewer.known,
         "model": model,
         "question": result["question"],
         "retrieved": result["retrieved"],
@@ -306,10 +307,10 @@ def main(argv=None):
         index = load_index(args.index)
         users = load_users(args.users)
         acl = load_acl(args.acl)
-        teams = teams_of(users, args.user)
+        viewer = viewer_of(users, args.user)
         config = load_config(ROOT / ".env")
         result = answer_question(
-            index, args.question, lambda messages: chat_completion(config, messages), teams, acl
+            index, args.question, lambda messages: chat_completion(config, messages), viewer, acl
         )
     except Exception as exc:  # ChatError / IngestError / AuthzError 都转成可展示的一行
         message = str(exc) if str(exc) else exc.__class__.__name__
@@ -317,7 +318,7 @@ def main(argv=None):
         return 1
 
     print(format_human(result))
-    write_trace(args.trace, result, args.user, config["OPENAI_MODEL"], teams)
+    write_trace(args.trace, result, args.user, config["OPENAI_MODEL"], viewer)
     if result["status"] == "answer":
         return 0
     return 3 if result["status"] == "deny" else 2

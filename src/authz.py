@@ -4,13 +4,18 @@
 入口处再用本模块的 acl 交叉校验（准），不一致即 fail-closed。
 """
 
+from collections import namedtuple
 import hashlib
 import json
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ALL_TEAM = "all"
+ALL_TEAM = "all"      # 对所有「已登记身份」公开
+PUBLIC_TEAM = "public"  # 对所有人公开，包括未登记用户（访客）
+
+Viewer = namedtuple("Viewer", "user teams known")
+ANONYMOUS = Viewer(None, frozenset(), False)
 DEFAULT_ACL = ROOT / "docs" / "fixtures" / "acl.json"
 DEFAULT_USERS = ROOT / "docs" / "fixtures" / "users.json"
 
@@ -63,12 +68,28 @@ def load_users(path=DEFAULT_USERS):
 
 
 def teams_of(users, user):
-    """未登记用户 = 没有任何团队 = 看不到任何文档（fail-closed，不报错）。"""
+    """未登记用户没有任何团队；能看什么由 can_view() 结合「是否有身份」决定。"""
     return set(users.get(user, ()))
 
 
-def can_view(entry, teams):
-    """entry 为 None（文档没登记 ACL）时一律不可见。"""
+def viewer_of(users, user):
+    """把 --user 解析成权限视角：团队集合 + 是否有身份（未登记 = 访客）。"""
+    return Viewer(user, frozenset(users.get(user, ())), user in users)
+
+
+def can_view(entry, viewer):
+    """三种团队的可见性各不相同，缺身份时按访客处理（fail-closed）。
+
+    public → 所有人，含未登记用户
+    all    → 仅已登记用户（有身份）
+    其他    → 团队交集
+    entry 为 None（文档没登记 ACL）时一律不可见。
+    """
     if not entry:
         return False
-    return entry["team"] == ALL_TEAM or entry["team"] in teams
+    team = entry["team"]
+    if team == PUBLIC_TEAM:
+        return True
+    if team == ALL_TEAM:
+        return bool(viewer.known)
+    return team in viewer.teams
