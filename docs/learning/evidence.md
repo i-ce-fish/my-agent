@@ -543,3 +543,24 @@ $ SENTENCE_TRANSFORMERS_HOME=/tmp/no-models HF_HUB_OFFLINE=1 python3 -m src.sear
 
 已知缺陷（记 R8 观察项，不在 R4 修）：LLM 重排会偏好标题块，h1 场景把 `502#e6559e1dc8`
 （标题）排到第一、gold 掉到第二；Recall@3 不受影响，top1 受损。
+
+## 2026-11-18 R4 收口时暴露的两个缺口（记 R6 承接，不在 R4 修）
+
+1. **向量通道让「零命中」消失**（`python3 -m src.search "公司年会在哪办" --user alice`）：
+
+```text
+[通道] 词法 0 条 / 向量 14 条 / RRF(k=60) 候选 8 条
+[1] notice#c589e953c9  [2] notice#bbc32712ec  [3] notice#018b81c354    ← 库里根本没有「年会」
+```
+
+   向量永远返回 top-N，RRF 融合后 `src.search` 永不返回空；缺「相关性门槛」这个参数，
+   按 §4.7 要先定业务依据（宁缺 vs 宁多），R4 清单已锁定，故推迟。
+
+2. **提问侧仍是纯词法**（`python3 -m src.ask "怎么知道该不该退版本" --user dave`）：
+
+```text
+[拒答] 库里没有命中任何材料（引用：无）   exit=2
+```
+
+   R4 验收只覆盖检索入口 `src.search`，用户提问路径未接混合检索 → 产品作用「不用猜对原文词」尚未在 ask 上线。
+   你 2026-11-18 决定：不接，按现验收 ACCEPT，接入留 R6。
