@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from src.authz import AuthzError, acl_fingerprint, load_acl
+from src.embeddings import DIM, MODEL_NAME, EmbedError, encode
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -143,6 +144,9 @@ def run(root, user, index_path, acl_path=None):
         "removed": 0,
         "skipped": [],
         "acl_rewritten": 0,
+        "embedded": 0,
+        "embed_degraded": "",
+        "old_embed": index.get("embed"),
     }
     # 每次都由「文档树 + acl.json」重新生成：已删除的文档、被删掉 ACL 条目的文档
     # 都不会留在索引里，避免旧 team 副本残留造成越权。
@@ -175,6 +179,8 @@ def run(root, user, index_path, acl_path=None):
             stats["changed"].append(doc_id)
         docs[doc_id] = doc
 
+    stats["embedded"] = _attach_vectors(docs, index["docs"], stats)
+
     gone = set(index["docs"]) - set(docs)
     if gone:
         stats["removed"] += sum(len(index["docs"][d]["chunks"]) for d in gone)
@@ -183,13 +189,22 @@ def run(root, user, index_path, acl_path=None):
         stats["pruned"] = []
 
     acl_drift = index.get("acl_fingerprint") not in (None, fingerprint)
-    if stats["changed"] or gone or acl_drift or index["user"] != user:
+    embed_meta = None if stats["embed_degraded"] else {"model": MODEL_NAME, "dim": DIM}
+    if (
+        stats["changed"]
+        or gone
+        or acl_drift
+        or index["user"] != user
+        or stats["embedded"]
+        or index.get("embed") != embed_meta
+    ):
         write_index(
             index_path,
             {
                 "version": INDEX_VERSION,
                 "user": user,
                 "acl_fingerprint": fingerprint,
+                "embed": embed_meta,
                 "docs": docs,
             },
         )
@@ -197,6 +212,31 @@ def run(root, user, index_path, acl_path=None):
     stats["index_path"] = index_path
     stats["acl_path"] = acl_path
     return stats
+
+
+def _attach_vectors(docs, old_docs, stats):
+    """向量随索引存储；chunk 内容没变就复用旧向量，模型换了则全部重算。"""
+    old_model = (stats.get("old_embed") or {}).get("model")
+    reuse = old_model in (None, MODEL_NAME)
+    pending = []
+    for doc_id, doc in docs.items():
+        old = {c["chunk_id"]: c for c in (old_docs.get(doc_id) or {}).get("chunks", [])}
+        for chunk in doc["chunks"]:
+            old_hit = old.get(chunk["chunk_id"])
+            if reuse and old_hit and old_hit.get("vector") and len(old_hit["vector"]) == DIM:
+                chunk["vector"] = old_hit["vector"]
+            else:
+                pending.append((chunk, doc_id))
+    if not pending:
+        return 0
+    try:
+        vectors = encode([chunk["text"] for chunk, _ in pending])
+    except EmbedError as exc:
+        stats["embed_degraded"] = str(exc)[:80]
+        return 0
+    for (chunk, _), vector in zip(pending, vectors):
+        chunk["vector"] = vector
+    return len(pending)
 
 
 def _chunk_ids(doc):
@@ -238,6 +278,10 @@ def main(argv=None):
         )
     elif not stats["pruned"] and not stats["acl_rewritten"]:
         print(f"[入库] 无变更，总计 {stats['total_chunks']} chunk（重复执行不重复建索引）")
+    if stats["embed_degraded"]:
+        print(f"[入库] 向量降级（embed_degraded）：{stats['embed_degraded']}；检索将只用词法")
+    elif stats["embedded"]:
+        print(f"[入库] 计算 {stats['embedded']} 个 chunk 的向量（{MODEL_NAME}）")
     for name, reason in stats["skipped"]:
         print(f"[入库] 跳过 {name}：{reason}")
     print(f"[入库] 索引：{stats['index_path']}")

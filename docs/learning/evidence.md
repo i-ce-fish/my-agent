@@ -489,3 +489,57 @@ cos(502, 504) = 0.792        ← 错误码近乎同义，向量的天然弱项
 - 向量单独用就已经 7/7；叠加词法（RRF）反而 top1 掉到 5/7（融合把弱排序拉进前面）。
 - 覆盖缺口：库里没有 `504` 这类“近义错误码”文档，词法唯一的护城河场景**当前题集测不到**。
 - 样本量小（17 题、4 篇 18 chunk），结论只在“这个库”成立。
+
+## 2026-11-18 R4 chunk 级召回（DEC-07..10 落地）
+
+基线与实现都用 `experiments/eval_chunk_recall.py`（走真实 `src.retrieval` / `src.rerank`），
+gold 在 `tests/scenarios/recall_eval.json`（可接受 chunk 集合，任一命中即算）。
+
+改动前（chunk 级，dave 视角 18 chunk，K=3）：
+
+```text
+=== 简单 10 题 ===   词法 10/10 top1 4/10   向量 10/10 top1 6/10   RRF 10/10 top1 4/10
+=== 硬改写 7 题 ===   词法 3/7  top1 3/7    向量 7/7  top1 5/7    RRF 7/7  top1 4/7
+  h2「怎么知道该不该退版本」top3=[]   h7「上线前要准备哪些东西」top3=[]   ← chunk 级是空列表
+```
+
+改动后：
+
+```text
+granularity=chunk  K=3  viewer=dave  chunks=18  model={'model': 'BAAI/bge-small-zh-v1.5', 'dim': 512}
+=== 简单 10 题 ===   词法 10/10 top1 4/10   向量 10/10 top1 6/10   RRF 10/10 top1 5/10   RRF+重排 10/10 top1 8/10
+=== 硬改写 7 题 ===   词法 3/7  top1 3/7    向量 7/7  top1 5/7    RRF 7/7  top1 4/7    RRF+重排 7/7 top1 6/7
+=== 合计 17 题 ===   词法 13/17 top1 7/17  向量 17/17 top1 11/17 RRF 17/17 top1 9/17  RRF+重排 17/17 top1 14/17
+```
+
+验收 正常：硬改写 chunk 级 Recall@3 **3/7 → 7/7**（目标 ≥6/7）；简单 10 题 **10/10 不退化**。
+
+CLI 正常样例（`python3 -m src.search "服务器那边出错了但机器没死" --user alice`）：
+
+```text
+[通道] 词法 1 条 / 向量 14 条 / RRF(k=60) 候选 8 条  耗时 词法 0ms 索引向量 0ms 查询编码 5925ms 相似度 0ms
+[重排] 已应用 LLM 打分重排，耗时 2695ms
+[1] 502#e6559e1dc8  502.md  L1-4   词法#- 向量#6  RRF 0.0152   ← 标题块被重排推到第一
+[2] 502#6fd2801f6e  502.md  L5-8   词法#- 向量#1  RRF 0.0164   ← gold
+[3] 502#085d35fff5  502.md  L9-12  词法#- 向量#3  RRF 0.0159
+```
+
+异常样例：
+
+```text
+$ python3 -m src.search "怎么知道该不该退版本" --user bob      # sre 文档对 bob 不可见
+[1] permissions#4d6e965fda  [2] permissions#2d6ca802b3  [3] notice#018b81c354   ← 无任何 runbook 命中
+$ SENTENCE_TRANSFORMERS_HOME=/tmp/no-models HF_HUB_OFFLINE=1 python3 -m src.search "停机窗口是几点" --user alice --no-rerank
+[通道] 词法 1 条 / 向量 0 条 / RRF(k=60) 候选 1 条
+[降级] embed_degraded：向量模型不可用，本次仅词法召回
+[1] notice#018b81c354  notice.md  L9-11  词法#1 向量#-  词法分 3.0000
+```
+
+回归：`python3 -m unittest discover -s tests -q` → **75 tests OK**（原 61 + 新增 14）；R2 引用可核对
+（`502#6fd2801f6e` / `502#085d35fff5`）、零命中仍「拒答」exit=2；R1 二次入库「无变更」且 `embed` 元数据稳定。
+
+延迟（单进程）：首次查询含模型加载 5.9–6.6s；同进程后续查询 ~20ms；LLM 重排 2.7–4.8s/查询。
+`index.json` 314KB（18 chunk × 512 float）。
+
+已知缺陷（记 R8 观察项，不在 R4 修）：LLM 重排会偏好标题块，h1 场景把 `502#e6559e1dc8`
+（标题）排到第一、gold 掉到第二；Recall@3 不受影响，top1 受损。

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "granularity": "chunk",
+  "k": 3,
+  "viewer": "dave",
+  "note": "gold = 可接受 chunk 集合（任一命中即算召回）。标注口径见 docs/architecture.md DEC-09。",
+  "cases": [
+    {"id": "e1", "split": "easy", "q": "部署后 502 怎么排查", "gold": ["502#6fd2801f6e", "502#085d35fff5"]},
+    {"id": "e2", "split": "easy", "q": "502", "gold": ["502#6fd2801f6e", "502#085d35fff5"]},
+    {"id": "e3", "split": "easy", "q": "网关返回非法响应怎么排查", "gold": ["502#6fd2801f6e", "502#085d35fff5"]},
+    {"id": "e4", "split": "easy", "q": "灰度发布放多少流量", "gold": ["runbook#3b1fcfb71f"]},
+    {"id": "e5", "split": "easy", "q": "上线前要检查哪些东西", "gold": ["runbook#fa8b2d799c"]},
+    {"id": "e6", "split": "easy", "q": "回滚什么时候该做", "gold": ["runbook#8dc6ed0cdc"]},
+    {"id": "e7", "split": "easy", "q": "例行维护窗口是几点", "gold": ["notice#018b81c354"]},
+    {"id": "e8", "split": "easy", "q": "停了多久算正常维护", "gold": ["notice#018b81c354"]},
+    {"id": "e9", "split": "easy", "q": "文档权限按什么分", "gold": ["permissions#6939c18a75"]},
+    {"id": "e10", "split": "easy", "q": "谁能改权限", "gold": ["permissions#4d6e965fda"]},
+
+    {"id": "h1", "split": "hard", "q": "服务器那边出错了但机器没死", "gold": ["502#6fd2801f6e"]},
+    {"id": "h2", "split": "hard", "q": "怎么知道该不该退版本", "gold": ["runbook#8dc6ed0cdc"]},
+    {"id": "h3", "split": "hard", "q": "新功能先给一小部分人用的节奏", "gold": ["runbook#3b1fcfb71f"]},
+    {"id": "h4", "split": "hard", "q": "半夜会不会停服务", "gold": ["notice#018b81c354"]},
+    {"id": "h5", "split": "hard", "q": "改谁能看哪些文件要走什么流程", "gold": ["permissions#4d6e965fda"]},
+    {"id": "h6", "split": "hard", "q": "收到异常响应时按什么顺序看", "gold": ["502#6fd2801f6e", "502#085d35fff5"]},
+    {"id": "h7", "split": "hard", "q": "上线前要准备哪些东西", "gold": ["runbook#fa8b2d799c"]}
+  ]
+}

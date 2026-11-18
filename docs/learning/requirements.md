@@ -10,7 +10,7 @@
 | R1 | 用户能登记 Markdown 文档；重复执行不重复建索引 | 知识可检索；训练 loader/splitter | ingest 输出、索引统计、重复执行结果 | S1 | P0 | ACCEPTED | DECIDED |
 | R2 | 回答中的关键结论带 `doc_id#chunk_id`；证据不足时拒答 | 答案可核对；训练引用/忠实度/拒答边界 | 回答 + 引用列表 + 拒答输出 | S1 | P0 | ACCEPTED | OPEN |
 | R3 | 召回前按用户/团队过滤；未授权文档不泄露 | 数据安全；训练权限边界 | alice/bob 同题对比 + 空结果/403 | S2 | P0 | ACCEPTED | OPEN |
-| R4 | 精确词和语义改写都能召回；结果可重排 | 提升召回质量；训练 BM25/向量/重排 | 命中样例 + Recall@K | S2 | P1 | READY | OPEN |
+| R4 | 精确词和语义改写都能召回；结果可重排 | 提升召回质量；训练 BM25/向量/重排 | 命中样例 + Recall@K | S2 | P1 | VERIFIED | OPEN |
 | R5 | 追问能消解指代；会话内记忆有效 | 多轮体验；训练 context/memory | 两轮对话输出 + trace | S3 | P1 | DRAFT | NOT_STARTED |
 | R6 | 检索不足时最多重试 2 次并说明失败 | 自主检索；训练有界循环 | trace 中 rewrite/retry 次数 + 最终回答 | S3 | P1 | DRAFT | NOT_STARTED |
 | R7 | API/SSE 流式输出；错误可观察 | 可交付；训练 streaming | `curl -N` 输出 + 错误码 | 交付 | P2 | DRAFT | NOT_STARTED |
@@ -54,8 +54,8 @@ R4 及以后在各自进 READY 时再填：现在它连验收项都没细化，�
 ## 下一步
 
 M1 通过：R1（2026-11-10）、R2（2026-11-15）ACCEPTED → S1 完成。
-M2 进度：R3 ACCEPTED（11-17 复认，含 DEC-06）；R4 待锁清单。
-R3 已 ACCEPTED（11-17 复认）。R4 在计划门：基线 3/7（4/7 是数错，11-17 已更正）、embedding 端点 404、本机 bge 已装并跑完四路对比，等你定 DP-R4-2/3/4。
+M2 进度：R3 ACCEPTED（11-17 复认，含 DEC-06）；R4 VERIFIED（11-18，待 ACCEPT）。
+R3 已 ACCEPTED（11-17 复认）。R4 已 VERIFIED（11-18）：chunk 级硬改写 3/7 → 7/7、简单 10/10、75 单测；等你 ACCEPT 后开 R5。
 旧学习考核（L0–L3 / 复习债）作废，不补考；掌握改由后续同类决策验证。
 
 ## 规则
