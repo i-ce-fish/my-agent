@@ -105,3 +105,14 @@ chunk 长度：max=106  min=37  中位=65
 - 重审条件：接真实认证后 `known` 改由认证结果（token 是否有效）决定，`public` 语义不变；若需要「按部门公开」这类中间态，退回 DRAFT 立新 DP。
 - 证据：2026-11-17 实测——carol 读 `notice`（public）正常出答案，读 `permissions`（all）得「无可见资料」；bob 读 `permissions` 正常；61 个单测通过。
 - 状态：`DECIDED`。
+
+## DEC-07：向量用本机 `bge-small-zh-v1.5`（sentence-transformers + CPU torch）
+
+- 语境：R4 要「换个说法也能召回」。词法通道对无共享二元组的查询直接零命中（硬改写集 Recall@3 = 4/7）；网关 `/models` 只有 chat 模型，11 个 embedding 名字全 404，向量必须自带。
+- 备选：① 本机装小模型 ② 外部 embedding API ③ 147 自建服务、本机 HTTP 调用 ④ 两套都接可切换。
+- 选择：①。否决 ②：当前无可用端点，且每个 chunk 一次网络调用、离线不可测。否决 ③：需要 147 放行端口，且**文档正文会离开本机**——R3 刚建立的团队隔离在服务端不存在（`ops` 文档在 147 上一览无余），为单人使用付这个边界代价不划算。否决 ④：两条路径都要测，工期翻倍。
+- 你的原话：选 A（本机）；在我给出「正文出本机」这一代价后确认「那就安装在本机」。
+- 硬约束：模型 `BAAI/bge-small-zh-v1.5`（4 层 / 512 维 / 96MB）；`sentence-transformers` + CPU 版 torch（默认 wheel 含 CUDA，3.8GB，必须指定 `--index-url https://download.pytorch.org/whl/cpu`）；向量随索引存储；相似度只在权限过滤后的集合里算；模型不可用时降级纯词法并在输出与 trace 明写 `embed_degraded`，禁止静默。
+- 重审条件：需要多人/多机共享，或本机内存吃紧时，改走 147 自建服务（届时正文出本机需重新批准）；上万 chunk 时向量改二进制另存。
+- 证据：待安装与基准测试完成后回填（维度、单条/批量延迟、常驻内存）。
+- 状态：`DECIDED`。

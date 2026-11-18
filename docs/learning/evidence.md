@@ -401,3 +401,91 @@ Ran 61 tests in 9.099s  OK
 
 - 已知残留（R2 遗留，未修）：bob 的答案里出现 `（[]）`——模型自带的方括号引用未被 `CITATION_RE` 匹配，`strip_citation_marks` 只清掉圆括号对。
 - R3 状态：`ACCEPTED → VERIFIED`，等你复认后再改回。
+
+## 2026-11-17 R4 基线：语义改写召回失败 + 无 embedding 端点
+
+同一句换个说法、不给原文词，现状（纯关键词 + 中文二元组）的召回：
+
+```text
+✗ 服务器那边出错了但机器没死      期望=502     实际=['notice']       分数=[1]
+✗ 怎么知道该不该退版本           期望=runbook  实际=[]              分数=[]
+✗ 新功能先给一小部分人用的节奏     期望=runbook  实际=['502']         分数=[1]
+✓ 半夜会不会停服务              期望=notice   实际=['notice']
+✓ 改谁能看哪些文件要走什么流程     期望=permissions 实际=['permissions','runbook']
+✓ 收到异常响应时按什么顺序看      期望=502     实际=['502']
+✗ 上线前要准备哪些东西           期望=runbook  实际=[]
+```
+
+- 硬改写集 Recall@3 = **3/7**（2026-11-17 复核更正：原文写 4/7 是我数错，三个 ✗ 就是三条漏）。对照：含原文词的简单改写 10/10（`灰度发布放多少流量` 之类），说明**不是"改写就一定失败"，而是"没有共享二元组时失败"**。
+- 两个失败是零命中（`怎么知道该不该退版本`、`上线前要准备哪些东西`），一个是命中了错文档。
+
+embedding 端点探测（3 个模型名全 404，说明该网关未开 `/embeddings`）：
+
+```text
+base_url: https://wb.api.binyu.org/v1 | model: deepseek-v4.1-flash
+  deepseek-v4.1-flash:      HTTP 404 {"error":{"message":"not found"}}
+  text-embedding-3-small:   HTTP 404
+  bge-m3:                   HTTP 404
+```
+
+- 因此「纯向量 / 词法+向量混合」当前不可行，除非换网关或自建 embedding（属基础设施变更，需你批准）。
+- 仅探测 3 个模型名，若该网关有别的 embedding 模型名，此结论作废——标 `假设`。
+
+## 2026-11-17 评估 147 自建 embedding 服务（未登录 147，只有可离线核实的事实）
+
+```text
+BAAI/bge-small-zh-v1.5 config: hidden_size=512 layers=4 vocab=21128 max_pos=512
+HF 元数据: downloads(30d)=2556216 likes=174 lastModified=2023-10-12
+权重: pytorch_model.bin ≈96MB（fp32，约 24M 参数）
+PyPI: torch 默认 wheel 3.8GB（含 CUDA；CPU-only 版本体积未测）、numpy 94MB、
+      onnxruntime 167MB、sentence-transformers 1MB
+```
+
+- 未能核实（需要 147 的登录方式）：python 版本、pip/HF 连通性、磁盘余量、CPU 核数、端口占用、防火墙。
+- 已知数据流变化：chunk 正文会离开 10.0.0.180 发往 147；R3 的 ACL（ops/all/sre/public）在服务端不存在，147 上能看到全部正文。
+
+## 2026-11-17 本机装模型 + 四种排序对比（支撑 DP-R4-2）
+
+装依赖（系统原本无 pip）：
+
+```text
+apt-get install python3-pip → pip 24.0
+pip install torch --index-url https://download.pytorch.org/whl/cpu → torch 2.15.0+cpu
+pip install sentence-transformers → 6.3.0（transformers 5.23.0 / tokenizers 0.23.3）
+坑：idna 3.6 是 debian 装的、无 RECORD，需先 `pip install --ignore-installed idna`
+```
+
+模型基准（`experiments/vector_probe.py`，BAAI/bge-small-zh-v1.5，CPU）：
+
+```text
+dim 512 | 首次加载 12.6s（含 96MB 下载；二次加载明显更快）
+单条编码 23–35ms | 18 条批量 268ms | 峰值 RSS 535MB
+cos(部署后 502 怎么排查, 服务器那边出错了但机器没死) = 0.439
+cos(502, 504) = 0.792        ← 错误码近乎同义，向量的天然弱项
+```
+
+四种排序在标注题集上的 Recall@3 / top1（doc 级，`dave` 视角可看全部 4 篇 18 chunk）：
+
+```text
+=== 简单 10 题 ===
+  词法            Recall@3 10/10  top1 9/10
+  向量            Recall@3 10/10  top1 9/10
+  RRF(k=60)     Recall@3 10/10  top1 9/10
+  加权(0.5/0.5)   Recall@3 10/10  top1 9/10
+
+=== 硬改写 7 题 ===
+  词法            Recall@3 3/7   top1 3/7
+  向量            Recall@3 7/7   top1 6/7
+  RRF(k=60)     Recall@3 7/7   top1 5/7
+  加权(0.5/0.5)   Recall@3 7/7   top1 6/7
+
+=== 合计 17 题 ===
+  词法            Recall@3 13/17 top1 12/17
+  向量            Recall@3 17/17 top1 15/17
+  RRF(k=60)     Recall@3 17/17 top1 14/17
+  加权(0.5/0.5)   Recall@3 17/17 top1 15/17
+```
+
+- 向量单独用就已经 7/7；叠加词法（RRF）反而 top1 掉到 5/7（融合把弱排序拉进前面）。
+- 覆盖缺口：库里没有 `504` 这类“近义错误码”文档，词法唯一的护城河场景**当前题集测不到**。
+- 样本量小（17 题、4 篇 18 chunk），结论只在“这个库”成立。
