@@ -32,7 +32,7 @@
 | DP-R3-4 | R3 | 契约 | 调用者身份与团队从哪来 | `users.json` 映射 / `--team` 调用方自证 / `.env` 单用户 | R3·正常+异常（alice/bob 对比） | DECIDED → DEC-05 |
 | DP-R4-1 | R4 | 契约 | 「语义改写」的能力从哪来 | LLM 查询改写（现有 chat 接口）/ 手工同义词表 / 等 embedding 端点 | R4·正常「硬改写集 Recall@3」 | DECIDED → DEC-07 |
 | DP-R4-2 | R4 | 职责边界 | 改写通道与词法通道怎么合并 | RRF 融合 / 加权分数 / 只取其一 | R4·正常「硬改写 Recall@3」 | DECIDED → DEC-08（理由不计通过） |
-| DP-R4-3 | R4 | 评测 | Recall@K 的 K、gold 粒度、题集规模 | doc 级 K=3、10 题 / chunk 级 K=3、20 题 / doc 级 K=5、10 题 | R4·正常（本需求直接验证） | OPEN |
+| DP-R4-3 | R4 | 评测 | Recall@K 的 K、gold 粒度、题集规模 | doc 级 K=3、10 题 / chunk 级 K=3、20 题 / doc 级 K=5、10 题 | R4·正常（本需求直接验证） | DECIDED → DEC-09（chunk 级 K=3、17 题） |
 | DP-R4-4 | R4 | 契约 | 要不要重排、用什么重排 | 不重排 / 规则融合 / LLM 打分重排 | R4·正常 + R8 的 eval 复用 | OPEN |
 
 规则：验证时点写 `后续 Rn` 的，那个需求的清单里必须有一行承接，否则两个需求都不算 READY；验证时点写不出来的 DP 不是决策点，AI 自己定。
