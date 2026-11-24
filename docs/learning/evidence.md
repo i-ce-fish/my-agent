@@ -564,3 +564,80 @@ $ SENTENCE_TRANSFORMERS_HOME=/tmp/no-models HF_HUB_OFFLINE=1 python3 -m src.sear
 
    R4 验收只覆盖检索入口 `src.search`，用户提问路径未接混合检索 → 产品作用「不用猜对原文词」尚未在 ask 上线。
    你 2026-11-18 决定：不接，按现验收 ACCEPT，接入留 R6。
+
+## 2026-11-24 R5 会话记忆 + 指代消解（E：补 502 兜底语料后跑通）
+
+先暴露的缺陷（未加语料前）：AC 正常的 gold 标错段。`502.md` 末段「回归验证」答的是
+「修好后怎么确认」，而问句「那如果还是不行呢」在库里没有依据；把 502 全文 6 段直接喂模型仍 `拒答`，
+换问句「那修好之后怎么确认没问题」立刻产出 `（502#b7912ee52b）` 合法引用 → 链路没坏，gold 错。
+
+语料变更（你 11-24 选 E）：`docs/fixtures/502.md` 新增「三步仍然失败：先取证再升级」（L21-24，chunk `502#c535ea41fd`）。
+第一版措辞含「检查/慢请求堆栈」，把简单题 `e5「上线前要检查哪些东西」` 的词法 top3 挤成 3 个 502 chunk，
+**简单 10 题词法 10/10 → 9/10**；收紧措辞（去掉「检查」等泛词，语义不变）后恢复 10/10。
+
+入库幂等（R1）：`python3 -m src.ingest docs/fixtures --user alice`
+
+```text
+[入库] 变更 1 篇：新增 1 chunk，移除 0，总计 19 chunk
+[入库] 计算 1 个 chunk 的向量（BAAI/bge-small-zh-v1.5）      ← 旧 18 chunk 不重算
+再次执行：[入库] 无变更，总计 19 chunk（重复执行不重复建索引）
+```
+
+验收 正常（`TOP_K` 由 3 调为 5，依据见 PARAM-01）：
+
+```text
+$ python3 -m src.ask "部署后 502 怎么排查" --user alice --session demo7
+[引用] 502#6fd2801f6e L5-8 · 502#085d35fff5 L9-12 · 502#d305d34890 L13-16 · 502#c535ea41fd L21-24
+exit=0
+$ python3 -m src.ask "那如果还是不行呢" --user alice --session demo7
+[答案] 三步都做完仍返回 502 时，先取证再升级：导出故障时段的网关访问日志与 upstream_addr 列表…升级给值班 SRE…
+[引用] 502#c535ea41fd 502.md L21-24
+[改写] 502 排查三步后仍失败该怎么处理
+exit=0
+trace：resolved_query=502 排查三步后仍失败该怎么处理  rewrite_degraded=false
+       retrieved 第 1 名 = 502#c535ea41fd（score 5）  citations=[502#c535ea41fd]
+```
+
+验收 异常①（轮1 拒答后追问仍拒答，不编造）：
+
+```text
+$ python3 -m src.ask "公司年会在哪办" --user alice --session demo6        → [拒答] 库里没有命中任何材料  exit=2
+$ python3 -m src.ask "那具体在哪个会议室" --user alice --session demo6    → [拒答] 库里没有命中任何材料  exit=2
+                                                                            [改写] 公司年会具体在哪个会议室
+```
+
+验收 异常②（bob 复用 alice 的 session）：
+
+```text
+$ python3 -m src.ask "那如果还是不行呢" --user bob --session demo7
+[无可见资料] 当前身份没有可见资料（引用：无）
+[会话] demo7 的使用者与历史不符，按新会话处理且不写入历史
+exit=3
+$ python3 -c "import json;d=json.load(open('sessions/demo7.json'));print(d['user'],[t['q'] for t in d['turns']])"
+alice ['部署后 502 怎么排查', '那如果还是不行呢']        ← 首版会覆盖 alice 历史，已修
+```
+
+验收 异常③（模型侧超时 → 改写降级原句；`experiments/stub_model.py` 本地假模型，改写延迟 5s > 3s 超时）：
+
+```text
+$ python3 -m src.ask "那如果还是不行呢" --user alice --session demo8 --env /tmp/stub.env
+[改写] 那如果还是不行呢（降级：rewrite_degraded）        exit=0   real 5.1s
+trace：resolved_query=那如果还是不行呢  rewrite_degraded=true  status=answer
+```
+
+回归：`python3 -m unittest discover -s tests -q` → **92 tests OK**（原 75 + 新增 17，`tests/test_memory.py`）。
+R2 单轮 `引用 4 条 + exit=0`、零命中 `拒答 exit=2`；R3 bob 查 502 → `无可见资料 exit=3`。
+
+R4 eval（19 chunk，`python3 -m experiments.eval_chunk_recall`）：
+
+```text
+=== 简单 10 题 ===  词法 10/10 t1 4/10  向量 10/10 t1 6/10  RRF 10/10 t1 5/10  重排 10/10 t1 8/10
+=== 硬改写 7 题 === 词法 3/7  t1 3/7    向量 7/7  t1 4/7    RRF 7/7  t1 4/7    重排 7/7  t1 6/7
+=== 合计 17 题 ===  词法 13/17 t1 7/17  向量 17/17 t1 10/17 RRF 17/17 t1 9/17   重排 17/17 t1 15/17
+```
+
+对比 R4（18 chunk）：Recall@3 四路全平（13/17、17/17、17/17、17/17）；top1 向量 11→10（硬改写 h
+类 1 例被新 chunk 以 0.003 分差反超）、RRF 9→9、重排 14→15（+1）。已知副作用记 R8。
+
+顺带修掉：`chat_completion` 只捕获 `URLError/HTTPError`，模型读超时抛裸 `TimeoutError` 会让整条命令崩
+（eval 首轮就此中断）；现统一收敛为 `ChatError`，重排随之走 `rerank_degraded`。
