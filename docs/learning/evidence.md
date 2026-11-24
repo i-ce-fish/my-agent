@@ -641,3 +641,21 @@ R4 eval（19 chunk，`python3 -m experiments.eval_chunk_recall`）：
 
 顺带修掉：`chat_completion` 只捕获 `URLError/HTTPError`，模型读超时抛裸 `TimeoutError` 会让整条命令崩
 （eval 首轮就此中断）；现统一收敛为 `ChatError`，重排随之走 `rerank_degraded`。
+
+### 2026-11-24 补：AC 正常改 top5 判定后复跑
+
+你决定「`TOP_K=5` + 验收口径同步改 top5」：判定范围与送进模型的条数一致，不再用 top3。
+新会话复跑（`demo9`，两轮均 exit=0）：
+
+```text
+$ python3 -m src.ask "那如果还是不行呢" --user alice --session demo9
+[改写] 502 按三步排查后仍无法定位怎么办
+[引用] 502#c535ea41fd  502.md  L21-24
+
+trace：resolved_query=502 按三步排查后仍无法定位怎么办  rewrite_degraded=False
+       top5 = [502#e6559e1dc8, 502#c535ea41fd, 502#6fd2801f6e, 502#085d35fff5, 502#d305d34890]
+       gold 名次 = 2   status=answer   citations=[502#c535ea41fd]
+```
+
+注：同一问句两次改写措辞不同（`502 排查三步后仍失败该怎么处理` / `502 按三步排查后仍无法定位怎么办`），
+gold 名次随之在 1–2 名间浮动、但两次都在 top5 内——这正是 `TOP_K=5` 与 top5 口径要对齐的原因。

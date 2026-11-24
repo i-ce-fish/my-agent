@@ -16,11 +16,11 @@
 - 状态：`VERIFIED`（2026-11-24 实跑，待你复认）；命令 `python3 -m src.ask "那如果还是不行呢" --user alice --session demo7`
 - 开发目标：同一 session 第二轮能消解指代并命中 `502.md` 兜底段 chunk；他人复用 session 不串记忆
 - 学习目标：DEC-11..14 全 `DECIDED`；DP-R5-1/2/3 理由不计通过（缺「记忆归系统所有」「可分离可归因」「无依据与权限是两层失败」）
-- 验收 正常（实跑过）：轮1「部署后 502 怎么排查」→ 轮2「那如果还是不行呢」；`resolved_query` 非空含 502 语义、top1 即 gold、答案带引用、exit=0。**gold 由「回归验证段」改为新增兜底段 `502#c535ea41fd`（E 补语料），待你确认这句 AC 定稿**
+- 验收 正常（实跑过，2026-11-24 改 top5 口径）：轮1「部署后 502 怎么排查」→ 轮2「那如果还是不行呢」；`resolved_query` 非空含 502 语义，**top5 含兜底段 gold `502#c535ea41fd`**，答案带可核对引用，exit=0；判定口径与 `TOP_K=5`（PARAM-01）对齐——送进模型的 5 条就是判定范围
 - 验收 异常：① 轮1 拒答（「公司年会在哪办」）后追问仍拒答、不编造；② bob 复用 alice 的 session → 不带入 alice 任何会话内容；③ 模型不可用 → 降级为原句并写 `rewrite_degraded`
 - 验收 回归：单轮 `src.ask` / `src.search` 输出与退出码不变；既有 75 单测全绿（现 92）
 - 非目标：不做跨会话长期记忆；不把记忆做成检索源（R10）；不接 agent 循环/重试（R6）；R5 不接 ask 混合检索（R6 承接 R4 缺口）
-- 参数：`TOP_K` 3 → 5（PARAM-01 已按实测重算）；`--session` 缺省无状态（DEC-11 已修订）
+- 参数：`TOP_K` 3 → 5（PARAM-01 已按实测重算）；AC 判定同步改 top5；`--session` 缺省无状态（DEC-11 已修订）
 - 决策：落盘 `sessions/<id>.json`（DEC-11）· 独立 rewrite 调用（DEC-12）· 历史原样保留 + 可见性标签（DEC-13）· 粒度 Q+答案+`resolved`+refs、N 实测定（DEC-14 / PARAM-07）
 
 ## R4（ACCEPTED 2026-11-18，S2 达成）
