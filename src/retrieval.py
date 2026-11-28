@@ -98,8 +98,22 @@ def fuse(lexical, vector, k=RRF_K, limit=None):
     return merged[:limit] if limit else merged
 
 
-def retrieve(index, question, viewer, limit=8, embed=encode):
-    """返回 (融合后的候选, meta)。meta 用于 trace，不参与打分。"""
+def _vector_only(chunks, query_vector, limit, meta):
+    """R6 重试分支②的换通道出口：只用向量通道（DEC-16）。"""
+    meta["fusion_mode"] = "vector_only"
+    ranked = vector_ranking(chunks, query_vector)
+    merged = [
+        {**hit, "rrf_score": hit["score"], "ranks": {"vector": pos + 1}}
+        for pos, hit in enumerate(ranked)
+    ]
+    return merged[:limit], meta
+
+
+def retrieve(index, question, viewer, limit=8, embed=encode, mode="rrf"):
+    """返回 (融合后的候选, meta)。meta 用于 trace，不参与打分。
+
+    mode="rrf" 词法+向量融合；mode="vector" 纯向量（R6 重试换通道用）。
+    """
     meta = {
         "embed_degraded": False,
         "embed_cold": False,
@@ -109,7 +123,12 @@ def retrieve(index, question, viewer, limit=8, embed=encode):
     }
 
     started = time.time()
-    lexical = lexical_ranking(index, question, viewer)
+    from src.ask import rank_hits
+
+    ranked = rank_hits(index, question)
+    blocked = sum(1 for h in ranked if not can_view({"team": h["team"]}, viewer))
+    lexical = [h for h in ranked if can_view({"team": h["team"]}, viewer)]
+    meta["acl_blocked"] = blocked  # 有命中被权限拦下：R6 据此保留「无可见资料」语义
     meta["timings_ms"]["lexical"] = int((time.time() - started) * 1000)
     meta["channels"]["lexical_count"] = len(lexical)
 
@@ -134,5 +153,8 @@ def retrieve(index, question, viewer, limit=8, embed=encode):
     vector = vector_ranking(chunks, query_vector)
     meta["timings_ms"]["vector"] = int((time.time() - started) * 1000)
     meta["channels"]["vector_count"] = len(vector)
+
+    if mode == "vector":
+        return _vector_only(chunks, query_vector, limit, meta)
     meta["fusion_mode"] = "rrf"
     return fuse(lexical, vector, limit=limit), meta

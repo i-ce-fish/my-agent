@@ -664,3 +664,35 @@ gold 名次随之在 1–2 名间浮动、但两次都在 top5 内——这正�
 
 你复认 `ACCEPTED`。两轮 AC（`demo9`，判定 top5）、异常①②③（`demo6` / `demo7` / `demo8` 假模型）、回归（92 单测、R1 幂等、R2/R3 CLI、R4 eval 四路 Recall@3 全平）均已实跑。
 **S3 未通过**：M3 需要 R5+R6 都 ACCEPTED，你决定 R6 先不开；已知缺口仍挂着——ask 只走词法（R4 缺口 2）、缺相关性门槛（R4 缺口 1）。
+
+## 2026-11-27 R6 开卡 + DP-R6-1/2 决策
+
+基线失败（实跑）：h1「服务器那边出错了但机器没死」——`src.search`（混合）gold `502#6fd2801f6e` 排第 2；`src.ask`（纯词法）`[拒答] 模型判定材料不足`。R2 false-reject 盲区首次 CLI 可观测。
+
+实测（判定 DP-R6-2 用）：h1 可见池 15、词法全池 1（唯一命中为 `notice#018b81c354` 误命中）——缺的相关文档在向量通道，扩 TOP_K 是空操作。
+
+决策：DP-R6-1 → DEC-15（LLM judge，同接口温度 0，1-5 分，降级放行；决策模型探索结论：不可行，缺 pairwise 标注）。DP-R6-2 → DEC-16（按因三分支，第 2 支换通道不扩 K）。计划门 5 项 DP 已锁定进 requirements.md。
+
+## 2026-11-28 R6 五项决策点全部 DECIDED
+
+- DP-R6-1 → DEC-15：LLM judge（同接口、温度 0、三维度打分、不可用则放行并记 `judge_degraded`）；「决策模型是否更好」探索结论：不可行（缺 pairwise 标注、无校验闭环），不进实现。
+- DP-R6-2 → DEC-16：重试按失败原因分三支——相关性不足→rewrite；通道空手→换通道（扩 TOP_K 实测否决：h1 词法全池仅 1 条误命中）；权限/语料不足→直接拒答不进循环。
+- DP-R6-3 → DEC-17：ask 判定范围=重排后 top5（判定范围=实际输出的条数，同 R5 判据）；R5 口径由「RRF 后」修订为「重排后」，demo9 实现期重验。
+- DP-R6-4 → DEC-18：不设数值分数线，judge 直出「足够/不足」判定；无拟合参数，①② 过拟合矛盾消失；false-reject 交 R8。
+- DP-R6-5 → DEC-19：耗尽拒答+说明原因（区分无命中与命中但不足），不给低置信回答；正确性优先于相关性。
+
+## 2026-11-28 R6 实现 + 验收
+
+实现（DEC-15..19）：新增 `src/judge.py`（独立评估调用，三分只进 trace，判定=足够/不足，失败放行记 `judge_degraded`）；`src/ask.py` 的 `answer_question` 增加 R6 链路（embed/judge_complete/rerank_complete/rephrase 四个注入参数，缺省走原词法路径——92 个旧单测零改动）；`src/retrieval.py` 增加 `mode="vector"` 换通道出口与 `meta.acl_blocked`（词法命中被权限拦下的条数）；`experiments/stub_model.py` 扩展 judge/重排桩。
+
+验收 正常（真实模型）：
+- h1「服务器那边出错了但机器没死」：基线拒答 → 现回答，gold 502#6fd2801f6e 引用第 1，exit=0，judge=足够，无重试。
+
+验收 异常（真实模型 + stub）：
+- 无依据题「公司年会在哪办」：[重试1] 换检索通道 vector → [重试2] 改写重检 → [拒答] 材料不足（重试 2 次后仍不足），exit=2。
+- judge 超时 10s（stub --judge-delay 10）：降级放行正常作答，trace judge_degraded=true，exit=0。
+- bob 复用 alice session demo10：[无可见资料] exit=3，按新会话处理不写入历史。← 首跑发现回归：R6 链路丢失「有命中被权限拦下」信号，bob 场景误报「材料不足 exit=2」且空转重试 2 次；修法=meta.acl_blocked + 分支③直接 deny，已补单测 test_acl_blocked_hit_reports_deny_without_retries。
+
+验收 回归：101 单测全绿（92 旧 + 9 新）；R4 eval 四路与 11-18 完全一致（简单 10/10×4，硬 词法 3/7、向量/RRF/重排 7/7，总 词法 13/17、其余 17/17）；R5 demo10 两轮 exit=0，轮2 重排后 top5 含 gold 502#c535ea41fd（排第 1）——DEC-17 口径重验通过。
+
+待 R8 承接：judge 直出判定的 false-reject 真实比例（DEC-18 重审条件）；重排偏好标题块是否保留（DEC-10 注记）。

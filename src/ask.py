@@ -13,9 +13,13 @@ from urllib import error, request
 from src.authz import (ANONYMOUS, AuthzError, DEFAULT_ACL, DEFAULT_USERS,
                       can_view, load_acl, load_users, viewer_of)
 from src.chat import ChatError, load_config
+from src.embeddings import encode
 from src.ingest import DEFAULT_INDEX, load_index
+from src import judge as judge_mod
 from src.memory import (DEFAULT_SESSIONS, MemoryError, append_turn, clip,
                        format_history, load_turns, session_path)
+from src.rerank import RERANK_TIMEOUT, RerankError, rerank
+from src.retrieval import retrieve as hybrid_retrieve
 
 ROOT = Path(__file__).resolve().parents[1]
 TRACE_PATH = ROOT / "trace.jsonl"
@@ -129,6 +133,13 @@ REWRITE_SYSTEM = (
     "不超过 30 个字。若最后一句本身已完整、或无法改写，就原样输出它。"
 )
 
+REPHRASE_SYSTEM = (
+    "你是查询改写器。把给定问题换一种措辞重新表述，保持含义不变，不解释，不加引号，"
+    "不超过 30 个字，只输出改写后的问题本身。"
+)
+
+MAX_RETRIES = 2  # 终局 S3：最多重试 2 次
+
 
 def rewrite_messages(turns, question):
     return [
@@ -238,29 +249,134 @@ def strip_citation_marks(answer):
     return text.strip()
 
 
-def answer_question(index, question, complete, viewer=ANONYMOUS, acl=None, resolved=None):
+def rephrase_query(query, complete):
+    """R6 重试分支①：换一种措辞重检（DEC-16）。失败返回 None，由调用方跳过。"""
+    try:
+        raw = complete(
+            [{"role": "system", "content": REPHRASE_SYSTEM},
+             {"role": "user", "content": query}]
+        )
+    except Exception:
+        return None
+    line = (raw or "").strip().splitlines()
+    text = line[0].strip().strip("「」“”\"'") if line else ""
+    return text or None
+
+
+def answer_question(index, question, complete, viewer=ANONYMOUS, acl=None, resolved=None,
+                    embed=None, rerank_complete=None, judge_complete=None, rephrase=None):
     """complete(messages) -> str。返回 {status, answer, citations, ...}。
 
     status: answer / reject（库里没有）/ deny（有命中但没权限）。
     resolved 非空时用它做检索与回答，但 `question` 仍记用户原话（DEC-12）。
+    embed 为 None 走原词法路径（R2 语义，零改动）；给出 embed 则启用 R6 链路：
+    混合检索 → 重排后 top5（DEC-17）→ judge（DEC-15/18）→ 按因重试 ≤2 次（DEC-16）
+    → 耗尽拒答（DEC-19）。
     """
     query = resolved or question
-    hits, blocked = search(index, query, viewer)
-    dropped = []
-    if acl is not None:
-        hits, dropped = verify_acl(hits, viewer, acl)
     started = time.time()
     result = {
         "question": question,
         "resolved_query": query,
-        "retrieved": [
-            {"ref": f"{h['doc_id']}#{h['chunk_id']}", "score": h["score"]} for h in hits
-        ],
+        "retrieved": [],
         "invalid_refs": [],
-        "acl_blocked": blocked,
-        "acl_dropped": dropped,
+        "acl_blocked": 0,
+        "acl_dropped": [],
+        "judge": None,
+        "retries": [],
         "latency_ms": 0,
     }
+
+    if embed is None:
+        hits, blocked = search(index, query, viewer)
+        dropped = []
+        if acl is not None:
+            hits, dropped = verify_acl(hits, viewer, acl)
+        result["retrieved"] = [
+            {"ref": f"{h['doc_id']}#{h['chunk_id']}", "score": h["score"]} for h in hits
+        ]
+        result["acl_blocked"] = blocked
+        result["acl_dropped"] = dropped
+        return _answer_with_hits(result, query, question, hits, blocked, dropped, complete, started)
+
+    # R6 链路：初始尝试 + 最多 2 次重试
+    mode = "rrf"
+    last_judge = None
+    for attempt in range(MAX_RETRIES + 1):
+        hits, meta = hybrid_retrieve(index, query, viewer, limit=max(TOP_K, 8), embed=embed, mode=mode)
+        if rerank_complete is not None and hits:
+            hits, _ = rerank(query, hits, rerank_complete)
+        hits = hits[:TOP_K]
+        dropped = []
+        if acl is not None:
+            hits, dropped = verify_acl(hits, viewer, acl)
+        result["resolved_query"] = query
+        result["retrieved"] = [
+            {"ref": f"{h['doc_id']}#{h['chunk_id']}", "score": round(h.get("rrf_score", 0.0), 6)}
+            for h in hits
+        ]
+        result["acl_dropped"] = dropped
+        blocked = meta.get("acl_blocked", 0)
+        result["acl_blocked"] = blocked
+
+        if not hits:
+            # 分支③：权限/语料不足，不进重试循环（DEC-16）
+            if dropped or meta.get("acl_blocked", 0) > 0:
+                result.update(status="deny", answer=NO_ACCESS_TEXT, citations=[],
+                              reason="当前身份没有可见资料")
+                result["latency_ms"] = int((time.time() - started) * 1000)
+                return result
+            result.update(status="reject", answer=REJECT_TEXT, citations=[],
+                          reason="库里没有命中任何材料")
+            result["latency_ms"] = int((time.time() - started) * 1000)
+            return result
+
+        judge_result = None
+        if judge_complete is not None:
+            judge_result = judge_mod.judge(query, hits, judge_complete)
+            last_judge = judge_result
+            if not judge_result["degraded"] and judge_result["verdict"] == judge_mod.VERDICT_INSUFFICIENT:
+                # 分支③：库里有命中但被权限拦下 → 无可见资料，不进重试（重试也看不见）
+                if meta.get("acl_blocked", 0) > 0:
+                    result["judge"] = judge_result
+                    result.update(status="deny", answer=NO_ACCESS_TEXT, citations=[],
+                                  reason="当前身份没有可见资料")
+                    result["latency_ms"] = int((time.time() - started) * 1000)
+                    return result
+                if attempt < MAX_RETRIES:
+                    # 分支②：词法通道空手/池枯（实测噪声带：全池 ≤1 条）→ 换向量通道（DEC-16）
+                    weak_lexical = meta["channels"].get("lexical_count", 0) <= 1
+                    if weak_lexical and mode == "rrf" and not meta.get("embed_degraded"):
+                        mode = "vector"
+                        result["retries"].append({"action": "switch_channel", "mode": "vector"})
+                        continue
+                    # 分支①：有相关候选但不够格 → 换一种措辞重检
+                    if rephrase is not None:
+                        new_query = rephrase(query)
+                        if new_query:
+                            query = new_query
+                            result["retries"].append({"action": "rewrite", "query": query})
+                            continue
+                    result["retries"].append({"action": "none", "why": "改写不可用"})
+                    continue
+                # 耗尽：拒答并说明（DEC-19）
+                result["judge"] = last_judge
+                result.update(
+                    status="reject", answer=REJECT_TEXT, citations=[],
+                    reason="检索到的材料不足以回答该问题（重试 2 次后仍不足）",
+                )
+                result["latency_ms"] = int((time.time() - started) * 1000)
+                return result
+
+        # 足够 / judge 降级放行 / 无 judge：进入回答
+        result["judge"] = judge_result
+        return _answer_with_hits(result, query, question, hits, blocked, dropped, complete, started)
+
+    result["latency_ms"] = int((time.time() - started) * 1000)
+    return result
+
+
+def _answer_with_hits(result, query, question, hits, blocked, dropped, complete, started):
     if not hits:
         if blocked or dropped:
             result.update(
@@ -273,6 +389,7 @@ def answer_question(index, question, complete, viewer=ANONYMOUS, acl=None, resol
             result.update(
                 status="reject", answer=REJECT_TEXT, citations=[], reason="库里没有命中任何材料"
             )
+        result["latency_ms"] = int((time.time() - started) * 1000)
         return result
 
     raw = complete(build_messages(query, hits))
@@ -297,6 +414,14 @@ def answer_question(index, question, complete, viewer=ANONYMOUS, acl=None, resol
 
 def format_human(result):
     lines = []
+    for pos, retry in enumerate(result.get("retries", []), 1):
+        if retry["action"] == "rewrite":
+            tag = "（改写降级）" if retry.get("degraded") else ""
+            lines.append(f"[重试{pos}] 改写重检：{retry.get('query', '')}{tag}")
+        elif retry["action"] == "switch_channel":
+            lines.append(f"[重试{pos}] 换检索通道：{retry.get('mode', '')}")
+        else:
+            lines.append(f"[重试{pos}] 无动作：{retry.get('why', '')}")
     if result["status"] == "deny":
         lines.append(f"[{NO_ACCESS_TEXT}] {result['reason']}（引用：无）")
         return "\n".join(lines)
@@ -312,7 +437,8 @@ def format_human(result):
     return "\n".join(lines)
 
 
-def write_trace(path, result, user, model, viewer=ANONYMOUS, session=None, rewrite=None, mismatch=False):
+def write_trace(path, result, user, model, viewer=ANONYMOUS, session=None, rewrite=None,
+                mismatch=False):
     record = {
         "trace_id": uuid.uuid4().hex[:12],
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -331,6 +457,8 @@ def write_trace(path, result, user, model, viewer=ANONYMOUS, session=None, rewri
         "invalid_refs": result["invalid_refs"],
         "acl_blocked": result["acl_blocked"],
         "acl_dropped": result["acl_dropped"],
+        "judge": result.get("judge"),
+        "retries": result.get("retries", []),
         "latency_ms": result["latency_ms"],
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -392,6 +520,22 @@ def main(argv=None):
             args.question,
             lambda messages: chat_completion(config, messages, timeout=REWRITE_TIMEOUT),
         )
+
+        def rerank_complete(messages):
+            try:
+                return chat_completion(config, messages, timeout=RERANK_TIMEOUT)
+            except ChatError as exc:
+                raise RerankError(str(exc)) from None
+
+        def judge_complete(messages):
+            return chat_completion(config, messages, timeout=judge_mod.JUDGE_TIMEOUT)
+
+        def rephrase(query):
+            return rephrase_query(
+                query,
+                lambda messages: chat_completion(config, messages, timeout=REWRITE_TIMEOUT),
+            )
+
         result = answer_question(
             index,
             args.question,
@@ -399,6 +543,10 @@ def main(argv=None):
             viewer,
             acl,
             resolved=resolved,
+            embed=encode,
+            rerank_complete=rerank_complete,
+            judge_complete=judge_complete,
+            rephrase=rephrase,
         )
         if path is not None and not mismatch:
             remember(path, args.session, args.user, args.question, result, viewer)

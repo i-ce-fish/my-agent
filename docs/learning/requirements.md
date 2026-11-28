@@ -12,7 +12,7 @@
 | R3 | 召回前按用户/团队过滤；未授权文档不泄露 | 数据安全；训练权限边界 | alice/bob 同题对比 + 空结果/403 | S2 | P0 | ACCEPTED | OPEN |
 | R4 | 精确词和语义改写都能召回；结果可重排 | 提升召回质量；训练 BM25/向量/重排 | 命中样例 + Recall@K | S2 | P1 | ACCEPTED | OPEN |
 | R5 | 追问能消解指代；会话内记忆有效 | 多轮体验；训练 context/memory | 两轮对话输出 + trace | S3 | P1 | ACCEPTED | DECIDED |
-| R6 | 检索不足时最多重试 2 次并说明失败；**承接**：ask 接入混合检索 + 相关性门槛（R4 缺口） | 自主检索；训练有界循环 | trace 中 rewrite/retry 次数 + 最终回答 | S3 | P1 | DRAFT | NOT_STARTED |
+| R6 | 检索不足时最多重试 2 次并说明失败；**承接**：ask 接入混合检索 + 相关性门槛（R4 缺口） | 自主检索；训练有界循环 | trace 中 rewrite/retry 次数 + 最终回答 | S3 | P1 | VERIFIED | DECIDED |
 | R7 | API/SSE 流式输出；错误可观察 | 可交付；训练 streaming | `curl -N` 输出 + 错误码 | 交付 | P2 | DRAFT | NOT_STARTED |
 | R8 | 20 题 eval；trace 能定位失败环节 | 质量可量化；训练 eval/tracing | eval 报告 + trace 样例 | 交付 | P2 | DRAFT | NOT_STARTED |
 | R9 | 发布/写操作前需要人工审批 | 保留原路线的工作流能力 | 批准/拒绝/恢复记录 | 可选 | P2 | PARKED | NOT_STARTED |
@@ -39,6 +39,13 @@
 | DP-R5-2 | R5 | 职责边界 | 指代消解放在哪一层 | 检索前独立 rewrite 调用 / 拼进 ask 同一次调用 / 规则拼接 | R5·正常（`resolved_query` 命中 gold）+ 异常③（模型不可用降级） | DECIDED → DEC-12（独立 rewrite） |
 | DP-R5-3 | R5 | 失败模式 | 上轮拒答/无权后历史怎么用 | 原样保留 / 清空记忆 / 保留但标注「该轮无依据」 | R5·异常①（拒答后追问不编造） | DECIDED → DEC-13（原样 + 可见性标签） |
 | DP-R5-4 | R5 | 参数族 | 记忆存什么粒度、留几轮（N） | Q+答案全文 / Q+resolved+refs / 只留 1 轮 resolved；N=3/5/10 | R5·正常（第 3 轮）+ R8 eval 承接 | DECIDED → DEC-14（①粒度，N 实测定）+ PARAM-07 |
+| DP-R6-1 | R6 | 职责边界 | 相关性/切题评估谁判定 | 独立 LLM judge 调用 / 程序规则阈值 / 不评估靠回答自评 | R6·正常 + 异常（耗尽说明失败） | DECIDED → DEC-15（LLM judge，同接口温度 0，不引入决策模型——可行性探索已记） |
+| DP-R6-2 | R6 | 失败模式 | 重试时改变什么 | 按因三分支：相关性不足→rewrite / 通道空手→换通道（非扩 K，已实测否决）/ 权限·语料不足→直接拒答 | R6·正常（第 2 次命中） | DECIDED → DEC-16 |
+| DP-R6-3 | R6 | 契约 | ask 判定范围是否含 rerank | RRF top5（口径同 R5）/ rerank 后 top5（R5 判定口径需重验） | R6 回归（demo9 重排后 top5 口径重验） | DECIDED → DEC-17（重排后 top5；R5 口径同步修订） |
+| DP-R6-4 | R6 | 参数族 | 相关性门槛的依据形态 | ① R4 17 题定线 ② 另造对照题定线 ③ 双信号 ④ 不设数值分数线、judge 直出判定 | R6·正常+异常；false-reject 率交 R8 承接 | DECIDED → DEC-18（④，无拟合参数） |
+| DP-R6-5 | R6 | 失败模式 | 耗尽后用户看到什么 | 拒答+说明 / 低置信答案+标注 | R6·异常 | DECIDED → DEC-19（拒答+说明，正确性优先） |
+
+R6 清单已锁定（5 项，2026-11-27 你确认计划门后写入），锁定后只减不增。承接：DP-R6-4 的 false-reject 率验证信号由 R8 在其 READY 时承接一行（R8 未 READY，先记此处）。
 
 规则：验证时点写 `后续 Rn` 的，那个需求的清单里必须有一行承接，否则两个需求都不算 READY；验证时点写不出来的 DP 不是决策点，AI 自己定。
 
