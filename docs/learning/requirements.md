@@ -12,7 +12,7 @@
 | R3 | 召回前按用户/团队过滤；未授权文档不泄露 | 数据安全；训练权限边界 | alice/bob 同题对比 + 空结果/403 | S2 | P0 | ACCEPTED | OPEN |
 | R4 | 精确词和语义改写都能召回；结果可重排 | 提升召回质量；训练 BM25/向量/重排 | 命中样例 + Recall@K | S2 | P1 | ACCEPTED | OPEN |
 | R5 | 追问能消解指代；会话内记忆有效 | 多轮体验；训练 context/memory | 两轮对话输出 + trace | S3 | P1 | ACCEPTED | DECIDED |
-| R6 | 检索不足时最多重试 2 次并说明失败；**承接**：ask 接入混合检索 + 相关性门槛（R4 缺口） | 自主检索；训练有界循环 | trace 中 rewrite/retry 次数 + 最终回答 | S3 | P1 | VERIFIED | DECIDED |
+| R6 | 检索不足时最多重试 2 次并说明失败；**承接**：ask 接入混合检索 + 相关性门槛（R4 缺口） | 自主检索；训练有界循环 | trace 中 rewrite/retry 次数 + 最终回答 | S3 | P1 | ACCEPTED | DECIDED |
 | R7 | API/SSE 流式输出；错误可观察 | 可交付；训练 streaming | `curl -N` 输出 + 错误码 | 交付 | P2 | DRAFT | NOT_STARTED |
 | R8 | 20 题 eval；trace 能定位失败环节 | 质量可量化；训练 eval/tracing | eval 报告 + trace 样例 | 交付 | P2 | DRAFT | NOT_STARTED |
 | R9 | 发布/写操作前需要人工审批 | 保留原路线的工作流能力 | 批准/拒绝/恢复记录 | 可选 | P2 | PARKED | NOT_STARTED |
@@ -69,7 +69,8 @@ R5 实现期变更（2026-11-24，已验证）：① `502.md` 新增兜底段 L2
 M1 通过：R1（2026-11-10）、R2（2026-11-15）ACCEPTED → S1 完成。
 M2 通过：R3（11-17 复认，含 DEC-06）+ R4（11-18 ACCEPT）→ S2 完成。
 R4 已 ACCEPTED（11-18）：chunk 级硬改写 3/7 → 7/7、简单 10/10、75 单测。R6 需承接 R4 的两个缺口：ask 接入混合检索、相关性门槛。
-R5 已 ACCEPTED（11-24）：两轮 AC + 异常①②③ 全过，AC 正常按 top5 判定；**R6 你说先不开，S3 未通过**（M3 要求 R5+R6 都 ACCEPTED），长会话交给 R10。
+R5 已 ACCEPTED（11-24）：两轮 AC + 异常①②③ 全过，AC 正常按 top5 判定。
+**R6 已 ACCEPTED（2026-12-02 你复认）→ S3/M3 通过**（M3=R5+R6）。R4 两缺口（ask 混合检索、相关性门槛）随 R6 收口；长会话交给 R10。
 旧学习考核（L0–L3 / 复习债）作废，不补考；掌握改由后续同类决策验证。
 
 ## 规则
