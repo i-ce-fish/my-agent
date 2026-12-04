@@ -1,37 +1,29 @@
 # 当前需求
 
-## R6 Agentic 检索 + 有界重试（ACCEPTED 2026-12-02，S3/M3 通过）
+## R8 20 题端到端 eval（ACCEPTED 2026-12-03，M4 通过）
 
-- 状态：`ACCEPTED`（2026-12-02 你复认）；S3/M3 通过（M3=R5+R6）
-- 实现：新 `src/judge.py`（DEC-15/18）；`ask.answer_question` 加 R6 链路（embed/judge/rerank/rephrase 注入，缺省仍走原词法路径，旧测试零改动）；`retrieval` 加 vector-only 出口与 `meta.acl_blocked`；stub 模型扩展 judge/重排桩；PARAM-08
-- 验收：正常 h1 拒答→可答（gold 引用第 1）；异常=无依据题耗尽拒答 exit=2、judge 超时降级放行、bob 复用 session「无可见资料」exit=3（首跑回归已修：acl_blocked 信号，补单测）
-- 回归：101 单测（92 旧+9 新）、R4 eval 四路与 11-18 完全一致、R5 demo10 两轮过（重排后 top5 含 gold 502#c535ea41fd）
-- 待 R8 承接：judge false-reject 比例（DEC-18 重审条件）、重排偏好取舍（DEC-10 注记）
-- 学习：DP-R6-1..5 全 `DECIDED`；TRANSFERRED 待换约束重考
+- 状态：`ACCEPTED`（2026-12-03 你复认）；场景=交付外壳，M4 = R7+R8 已收口
+- 实现：新 `experiments/eval_qa.py` + `tests/scenarios/qa_eval.json`（20 题：10 可答 / 5 不可答 / 5 引用定位，只用现有 4 篇语料）；新 `tests/test_eval_qa.py` 14 例；`src/ask.write_trace` 改为返回记录（供 eval 取 trace_id，调用点行为不变）
+- 验收 正常：真实模型全量 20 题、328s，可答 10/10、不可答 5/5、引用定位检索 5/5 + 引用 5/5，门槛通过（`artifacts/eval_qa.json`）
+- 验收 异常：坏 base_url 注入 → 两题各记「单题执行失败：连不上接口」不中断，报告仍产出、exit=1；核查器不可用 → 该题「无法判定」不占通过名额
+- 验收 回归：124 单测（110 旧 + 14 新）；CLI 502 exit=0 / 拒答 exit=2 / bob deny exit=3；R4 检索 eval Recall@3 四路全平（重排 top1 8→7、6→5 属模型浮动，非本次改动）
+- 决策：DP-R8-1..7 全 `DECIDED`（DEC-24..28）；DEC-25 理由成立，DEC-24 / 26 / 27 部分成立不计通过
+- 观察：5 道引用定位题 top1 均非标题块，DEC-10 标题块偏好在这批题上未复现
+- 下一步：你复认 R8 → M4 收口（R7+R8）；之后才谈提交、README、10 分钟口述
 
 ## 接力卡（新对话先读）
 
-- 当前：R1–R6 全 `ACCEPTED`（R6 收口 2026-12-02）；**S3/M3 已通过**；下一需求 R7（API/SSE）或 R8（eval），你定顺序
-- 模式：「需求驱动开发 + 决策前置」，旧 L0–L3 / 复习债作废，不补考
-- 上一条证据：R5 两轮 `demo9` exit=0，轮2 `resolved_query=502 按三步排查后仍无法定位怎么办`、gold `502#c535ea41fd` 排第 2（top5 内）；异常①②③ 全过；92 单测 OK；R4 eval 四路 Recall@3 全平
-- R5 基线（2026-11-20）：轮2 命中 502 两段仍「拒答」exit=2。根因已查清：语料里没有「还是不行怎么办」的依据，gold 标错段（见 evidence 2026-11-24）
-- 下一步：你定 R7（API/SSE，DRAFT）还是 R8（eval，DRAFT）先开；R8 READY 时要承接 DP-R6-4 的 false-reject 验证行 + DEC-10 重排标题块注记；R7/R8 未 READY 前不动代码
-- 不要做：不建向量库、不接外部 embedding、不做中期摘要/远期检索（R10 `PARKED`）、不做意图分类路由
-- 待复习：DEC-01..19 全 `DECIDED`，无 `TRANSFERRED`；DP-R5-1/2/3、DP-R4-2 理由缺判据不计通过——等 R8（eval）或你另开需求时才可能重考
-- 已提交：R4 `b546df4`；R5 实现 `6ce26fb`、top5 口径 `f01734e`、收口 `f0d2be3`
+- 当前：R1–R8 全 `ACCEPTED`；**S1/S2/S3、M3、M4 全部通过**；无在建需求
+- 模式：「需求驱动开发 + 决策前置」；旧 L0–L3 / 复习债作废，不补考
+- 上一条证据：R8 全量 eval 连跑两轮均门槛通过；判定 20/20 一致，重排 top5 仅 6/20 一致（浮动见 evidence 2026-12-03 复跑对比）
+- 下一步：交付收口——README / architecture 口述（north-star 交付外壳项）；R6、R7、R8 均未提交，是否提交及怎么拆你定
+- 不要做：不扩 fixtures 语料、不做时效性/错误信息场景（你 2026-12-03 明确不做）、不据 eval 结果调参（调参另开需求）、不接 CI
+- 待复习：DEC-01..28 全 `DECIDED`，无 `TRANSFERRED`；DP-R5-1/2/3、DP-R4-2、DP-R7-1/3/4、DP-R8-1/3/4 理由不计通过，换约束时重考
+- 已提交：R4 `b546df4`；R5 `6ce26fb` / `f01734e` / `f0d2be3`；R6、R7、R8 均未提交
 
-## R5 多轮指代 + 会话记忆（ACCEPTED 2026-11-24）
+## 已完成需求的收口（一行一条）
 
-- 状态：`ACCEPTED`（2026-11-24，你确认）；命令 `python3 -m src.ask "那如果还是不行呢" --user alice --session demo7`
-- 开发目标：同一 session 第二轮能消解指代并命中 `502.md` 兜底段 chunk；他人复用 session 不串记忆
-- 学习目标：DEC-11..14 全 `DECIDED`；DP-R5-1/2/3 理由不计通过（缺「记忆归系统所有」「可分离可归因」「无依据与权限是两层失败」）
-- 验收 正常（实跑过，2026-11-24 改 top5 口径）：轮1「部署后 502 怎么排查」→ 轮2「那如果还是不行呢」；`resolved_query` 非空含 502 语义，**top5 含兜底段 gold `502#c535ea41fd`**，答案带可核对引用，exit=0；判定口径与 `TOP_K=5`（PARAM-01）对齐——送进模型的 5 条就是判定范围
-- 验收 异常：① 轮1 拒答（「公司年会在哪办」）后追问仍拒答、不编造；② bob 复用 alice 的 session → 不带入 alice 任何会话内容；③ 模型不可用 → 降级为原句并写 `rewrite_degraded`
-- 验收 回归：单轮 `src.ask` / `src.search` 输出与退出码不变；既有 75 单测全绿（现 92）
-- 非目标：不做跨会话长期记忆；不把记忆做成检索源（R10）；不接 agent 循环/重试（R6）；R5 不接 ask 混合检索（R6 承接 R4 缺口）
-- 参数：`TOP_K` 3 → 5（PARAM-01 已按实测重算）；AC 判定同步改 top5；`--session` 缺省无状态（DEC-11 已修订）
-- 决策：落盘 `sessions/<id>.json`（DEC-11）· 独立 rewrite 调用（DEC-12）· 历史原样保留 + 可见性标签（DEC-13）· 粒度 Q+答案+`resolved`+refs、N 实测定（DEC-14 / PARAM-07）
-
-## R4（ACCEPTED 2026-11-18，S2 达成）
-
-- chunk 级 Recall@3 硬改写 3/7 → 7/7、简单 10/10 不退化、75 单测；缺口交 R6（ask 混合检索、相关性门槛）；重排偏好标题块交 R8
+- R7 API/SSE（ACCEPTED 2026-12-03）：`src/serve.py` + `ask.chat_completion_stream`（DEC-20..23）；110 单测；SSE 正常/异常/联调全过
+- R6 Agentic 检索（ACCEPTED 2026-12-02）：`src/judge.py` + ask 重试链（DEC-15..19）；S3/M3 通过
+- R5 多轮记忆（ACCEPTED 2026-11-24）：会话落盘 + 独立改写（DEC-11..14）；AC 按重排后 top5 判定
+- R1–R4（ACCEPTED 2026-11-10..18）：入库幂等、引用可核对、ACL 过滤、混合检索 7/7（DEC-01..10）

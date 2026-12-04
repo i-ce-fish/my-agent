@@ -702,3 +702,115 @@ gold 名次随之在 1–2 名间浮动、但两次都在 top5 内——这正�
 你复认 `ACCEPTED`（仅文档状态变更，无代码改动）。**S3/M3 通过**（M3=R5+R6）；R4 两缺口（ask 混合检索、相关性门槛）随之收口。
 学习状态：DP-R6-1..5 全 `DECIDED`，未到 `TRANSFERRED`（需换约束重考）；R5/R4 遗留的待重考项不变。
 下一步：R7（API/SSE）或 R8（eval）开卡，由你定；R8 READY 时清单须承接 DP-R6-4 false-reject 验证行 + DEC-10 标题块注记。
+
+## 2026-12-03 R7 开卡 + 决策 + 实现 + 验收
+
+基线（实跑）：`curl 127.0.0.1:8000/ask` 连接拒绝 exit 7，`src/` 无 HTTP 模块。
+
+决策：DP-R7-1 → DEC-20（401/403 直接拒；理由部分成立：缺「HTTP 语义层可观察」判据）。DP-R7-2 → DEC-21（`data:` JSON 带 `type`；`error` 为终止帧不用 `done` 收尾；理由成立，与 DEC-19 一脉）。DP-R7-3 → DEC-22（新增独立 `chat_completion_stream`，非流式不动；理由部分成立：漏漂移代价，硬约束=共用请求构造薄层 `_build_chat_request` + ChatError 语义对齐）。DP-R7-4 → DEC-23（只暴露 `POST /ask`；理由部分成立：漏「契约面最小」判据；长问题 356 字实测走 body 正常）。
+
+实现：新增 `src/serve.py`（stdlib ThreadingHTTPServer；ServerDeps 注入可测；帧协议 DEC-21）；`src/ask.py` 加 `_build_chat_request` 薄层 + `chat_completion_stream` 生成器（DEC-22），`answer_question`/`_answer_with_hits` 加可选 `complete_stream`/`on_delta` 钩子（缺省 None 原路径零改动）；新增 `tests/test_serve.py` 9 例（mock 链路不触网）。
+
+验收 正常（真实模型，`curl -N`）：delta×6 → ref×4（502#6fd2801f6e 等全段）→ done，curl exit 0，连接正常关闭；356 字长问题正常作答。
+
+验收 异常（真实模型）：无 token → 401 `{"error":"缺少 Authorization: Bearer token"}`；错 token → 403；无依据题「公司年会在哪办」→ 单帧 `{"type":"error","reason":"检索到的材料不足以回答该问题（重试 2 次后仍不足）","status":"reject"}`，无 done，curl exit 0。模型中途失败场景由单测 `test_model_error_mid_stream_is_terminal_error` 覆盖（delta→error，reason 含「不完整」）。
+
+验收 回归：110 单测全绿（101 旧 + 9 新）；CLI `src.ask` 输出与 exit 码不变；服务请求写 trace 正常。
+
+实现期发现并修复：① 流结束后 keep-alive 连接不关闭，客户端空等超时（修：`close_connection=True`）；② 模型侧空增量帧刷屏（修：on_delta 过滤空串）。
+
+### 2026-12-03 补：联调测试（服务 + 真实模型端到端）
+
+正常：多轮 SSE（session it1）轮1 delta→ref×4→done；轮2 指代追问命中兜底段 `502#c535ea41fd`→done。异常全过：无 token 401、错 token 403、缺 user 400、无依据题 error 终止帧（reject）、bob 复用 alice 会话 error 帧 `当前身份没有可见资料`（deny）。回归：服务端会话落盘正确（it1=alice 两轮）；110 单测 OK；CLI 输出与 exit=0 不变。
+
+## 2026-12-03 R7 ACCEPTED
+
+你复认「R7 通过」（仅文档状态变更，无代码改动）。开发 `VERIFIED → ACCEPTED`，学习 `DECIDED`（DEC-20..23，DEC-21 理由成立）。
+**M4 还差 R8**；下一步开 R8 卡，READY 时清单须承接 DP-R6-4 false-reject 验证行 + DEC-10 标题块注记。
+
+## 2026-12-03 R8 开卡 + 决策 + 实现 + 验收
+
+基线（实跑）：`python3 -m experiments.eval_qa` → `No module named experiments.eval_qa` exit=1；此前只有检索层 17 题 eval，问答链路无评测。
+
+决策：DP-R8-1 → DEC-24（真实模型；理由缺「浮动/抖动如何兜」，不计通过）；DP-R8-2 → DEC-25（judge 分解式判定 + 程序回验；理由成立）；DP-R8-3 → DEC-26（全新造 20 题，场景收缩到现有语料；时效性/错误信息你明确不做）；DP-R8-4 → DEC-27（双层判定；理由过泛，不计通过）；DP-R8-5 → DEC-28 + PARAM-09（按题类分设门槛，依据=后果排序）。DP-R8-6/7 按承接行落实进报告。
+
+实现：新增 `experiments/eval_qa.py`（真实链路 + trace）、`tests/scenarios/qa_eval.json`（20 题）、`tests/test_eval_qa.py`（14 例离线判定测试）；`src/ask.write_trace` 改为返回记录（调用点行为不变）；`.gitignore` 加 `artifacts/`。
+
+验收 正常（真实模型，全量 20 题，328s，报告 `artifacts/eval_qa.json`）：
+
+```text
+可答 通过 10 / 有效 10（fail 0，无法判定 0）
+不可答 通过 5 / 有效 5（u1–u4 reject，u5 bob=deny）
+引用定位 通过 5 / 有效 5；检索命中 5/5  引用命中 5/5  top1 标题块 0 题
+false-reject（可答题被拒）：无
+门槛：通过
+```
+
+判分不靠模型自述：a1–a10 的事实清单由 judge 拆条、程序逐条回验（a1 拆 9 条、a6/a5/a10 各 3 条）。
+
+验收 异常（坏 base_url 注入 `/tmp/bad.env`）：
+
+```text
+[a2] answerable 不通过 status=error 原因：单题执行失败：连不上接口：[Errno 111] Connection refused
+[c1] citation   不通过 status=error 原因：同上
+门槛：不通过 …    eval exit=1
+```
+
+- 单题失败不中断，报告照常产出。
+- 核查器不可用 → `{'verdict': 'undetermined', 'why': '核查器不可用：接口 8s 内没有返回'}`，不占通过名额（DEC-25）。
+
+判分有效性反证（真实模型，编造答案必须以具体理由判失败）：
+
+```text
+编造答案 → {'verdict': 'fail', 'why': '事实1「数据库连接池最大连接数是 100」没有依据；事实2「连接数超过最大连接数就会排队」没有依据；
+judge 判定逻辑不充分：材料仅说明发布前需确认数据库连接池有空闲，未提供最大连接数或超过后排队的信息，无法支撑答案。', 'facts': 2}
+```
+
+验收 回归：
+
+```text
+$ python3 -m unittest discover -s tests -q
+Ran 124 tests in 20.114s
+OK                       ← 110 旧 + 14 新
+
+$ python3 -m src.ask "部署后 502 怎么排查" --user alice   → [答案] + [引用]，exit=0
+$ python3 -m src.ask "公司年会在哪办" --user alice         → [拒答] 检索到的材料不足（重试 2 次）exit=2
+$ python3 -m src.ask "部署后 502 怎么排查" --user bob      → [无可见资料] exit=3
+
+$ python3 -m experiments.eval_chunk_recall   （19 chunk，K=3，dave）
+  简单 10 题  词法 10/10 向量 10/10 RRF 10/10 重排 10/10
+  硬改写 7 题 词法 3/7  向量 7/7   RRF 7/7   重排 7/7
+  合计 17 题  词法 13/17 向量 17/17 RRF 17/17 重排 17/17
+```
+
+- Recall@3 四路与 11-18 完全一致；重排 top1 简单 8/10→7/10、硬 6/7→5/7，属重排非确定性浮动（本次改动不触碰检索与重排）。
+- 观察（承接 DP-R8-7）：5 道引用定位题 top1 均非标题块，DEC-10 标题块偏好在这批题上未复现；不据此外推为「缺陷已消失」。
+
+### 2026-12-03 R8 第二轮全量复跑（稳定性对比）
+
+同一题集、同一代码、真实模型再跑一遍（报告 `artifacts/eval_qa_run2.json`，trace `artifacts/eval_qa_trace_run2.jsonl`）：
+
+```text
+可答 通过 10 / 有效 10   不可答 通过 5 / 有效 5   引用定位 通过 5 / 有效 5（检索 5/5、引用 5/5）
+门槛：通过   exit=0   用时 275s（轮1 328s）
+```
+
+两轮逐题比对：
+
+```text
+判定（pass/fail/无法判定）  20/20 完全一致
+答案引用（citations）        19/20 一致；a6 轮1 引 3 条（含 permissions#2d6ca802b3）、轮2 只引 gold 1 条
+重排后 top5                 6/20 一致，13/20 顺序或成员变动
+事实条数（judge 拆条粗细分） a2 1→2、a8 2→3、a9 2→5，其余不变
+u2 重试轨迹                 轮1 [none, rewrite]；轮2 [rewrite, rewrite]（改写措辞也不同）
+```
+
+- 结论 1：**判定层稳定，排序层不稳定**。两轮所有题的通过/不通过结论没变，变的是重排名次、引用条数与事实拆条粒度——这正是 DEC-24 记录过的浮动代价，也是 DEC-28 用「按题类判定、不看总分」而不看单次排序的原因。
+- 结论 2：浮动没有被误判成退化。a6 引用从 3 条变 1 条，gold 两轮都在；若按「引用条数」设判据会误报，按「gold 是否命中」才稳定。
+- 未验证：轮次只有两轮，无法给出浮动区间；要量化需要 ≥5 轮，属新需求（不在 R8 AC 内）。
+
+### 2026-12-04 R8 复认 ACCEPTED → M4 通过
+
+你复认 R8 `ACCEPTED`：20 题端到端 eval 两轮全量门槛通过（2026-12-03 证据）、异常与回归全过、决策全 DECIDED。
+状态变更：R8 `VERIFIED → ACCEPTED`；M4 = R7+R8 通过，S1/S2/S3 与 M1–M4 全部收口。
+剩余交付项（north-star 交付外壳）：README、architecture 口述、10 分钟项目口述；R6/R7/R8 代码未提交，是否提交及拆分由你定。

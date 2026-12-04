@@ -7,3 +7,4 @@ __pycache__/
 index.json
 trace.jsonl
 sessions/
+artifacts/

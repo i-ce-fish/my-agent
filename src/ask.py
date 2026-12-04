@@ -185,22 +185,30 @@ def build_messages(question, hits):
     ]
 
 
-def chat_completion(config, messages, timeout=60):
+def _build_chat_request(config, messages, stream):
+    """请求构造薄层：chat_completion 与 chat_completion_stream 共用（DEC-22）。"""
     payload = {
         "model": config["OPENAI_MODEL"],
         "messages": messages,
-        "stream": False,
+        "stream": stream,
         "temperature": 0,
     }
-    req = request.Request(
+    headers = {
+        "Authorization": "Bearer " + config["OPENAI_API_KEY"],
+        "Content-Type": "application/json",
+    }
+    if stream:
+        headers["Accept"] = "text/event-stream"
+    return request.Request(
         config["OPENAI_BASE_URL"].rstrip("/") + "/chat/completions",
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Authorization": "Bearer " + config["OPENAI_API_KEY"],
-            "Content-Type": "application/json",
-        },
+        headers=headers,
         method="POST",
     )
+
+
+def chat_completion(config, messages, timeout=60):
+    req = _build_chat_request(config, messages, stream=False)
     try:
         with request.urlopen(req, timeout=timeout) as response:
             body = json.loads(response.read().decode("utf-8"))
@@ -218,6 +226,49 @@ def chat_completion(config, messages, timeout=60):
         return body["choices"][0]["message"]["content"].strip()
     except (KeyError, IndexError, TypeError):
         raise ChatError("接口响应里没有 choices[0].message.content。") from None
+
+
+def chat_completion_stream(config, messages, timeout=60):
+    """独立流式出口（DEC-22）：非流式 chat_completion 不动，本函数与其共用请求构造
+    与 ChatError 收敛语义。生成器，逐块 yield 增量文本；任何失败抛 ChatError。"""
+    req = _build_chat_request(config, messages, stream=True)
+    try:
+        with request.urlopen(req, timeout=timeout) as response:
+            content_type = response.headers.get("Content-Type", "")
+            if "text/event-stream" not in content_type.lower():
+                raise ChatError("接口未返回 SSE 流，请检查 stream 支持情况。")
+            event_lines = []
+            for raw_line in response:
+                line = raw_line.decode("utf-8").rstrip("\r\n")
+                if line.startswith("data:"):
+                    event_lines.append(line[5:].lstrip(" "))
+                elif not line and event_lines:
+                    data = "\n".join(event_lines)
+                    event_lines.clear()
+                    if data == "[DONE]":
+                        return
+                    event = json.loads(data)
+                    if not isinstance(event, dict) or "error" in event:
+                        raise ChatError("接口返回了流式错误事件。")
+                    choices = event.get("choices", [])
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    delta = choices[0].get("delta", {}).get("content")
+                    if delta is not None:
+                        if not isinstance(delta, str):
+                            raise ChatError("流式响应的 content 格式错误。")
+                        yield delta
+            raise ChatError("响应流提前结束，未收到 [DONE]；已显示的回答可能不完整。")
+    except error.HTTPError as exc:
+        raise ChatError(f"接口返回 HTTP {exc.code}，请检查模型名或额度。") from None
+    except error.URLError as exc:
+        raise ChatError(f"连不上接口：{exc.reason}") from None
+    except (TimeoutError, socket.timeout):
+        raise ChatError(f"接口 {timeout}s 内没有返回，已显示的回答可能不完整。") from None
+    except OSError as exc:
+        raise ChatError(f"网络异常：{exc}") from None
+    except (ValueError, UnicodeError, AttributeError, TypeError, IndexError):
+        raise ChatError("接口响应格式错误，无法解析流式回答。") from None
 
 
 def allowed_refs(hits):
@@ -264,8 +315,13 @@ def rephrase_query(query, complete):
 
 
 def answer_question(index, question, complete, viewer=ANONYMOUS, acl=None, resolved=None,
-                    embed=None, rerank_complete=None, judge_complete=None, rephrase=None):
+                    embed=None, rerank_complete=None, judge_complete=None, rephrase=None,
+                    complete_stream=None, on_delta=None):
     """complete(messages) -> str。返回 {status, answer, citations, ...}。
+
+    complete_stream/on_delta 为可选流式钩子（R7，DEC-22）：给出时最终回答用
+    complete_stream(messages) 生成并逐块回调 on_delta(chunk)；引用拆分仍基于
+    攒全的文本，行为与非流式一致。缺省 None 走原路径，调用点零改动。
 
     status: answer / reject（库里没有）/ deny（有命中但没权限）。
     resolved 非空时用它做检索与回答，但 `question` 仍记用户原话（DEC-12）。
@@ -297,7 +353,8 @@ def answer_question(index, question, complete, viewer=ANONYMOUS, acl=None, resol
         ]
         result["acl_blocked"] = blocked
         result["acl_dropped"] = dropped
-        return _answer_with_hits(result, query, question, hits, blocked, dropped, complete, started)
+        return _answer_with_hits(result, query, question, hits, blocked, dropped, complete, started,
+                                 complete_stream=complete_stream, on_delta=on_delta)
 
     # R6 链路：初始尝试 + 最多 2 次重试
     mode = "rrf"
@@ -370,13 +427,15 @@ def answer_question(index, question, complete, viewer=ANONYMOUS, acl=None, resol
 
         # 足够 / judge 降级放行 / 无 judge：进入回答
         result["judge"] = judge_result
-        return _answer_with_hits(result, query, question, hits, blocked, dropped, complete, started)
+        return _answer_with_hits(result, query, question, hits, blocked, dropped, complete, started,
+                                 complete_stream=complete_stream, on_delta=on_delta)
 
     result["latency_ms"] = int((time.time() - started) * 1000)
     return result
 
 
-def _answer_with_hits(result, query, question, hits, blocked, dropped, complete, started):
+def _answer_with_hits(result, query, question, hits, blocked, dropped, complete, started,
+                      complete_stream=None, on_delta=None):
     if not hits:
         if blocked or dropped:
             result.update(
@@ -392,7 +451,15 @@ def _answer_with_hits(result, query, question, hits, blocked, dropped, complete,
         result["latency_ms"] = int((time.time() - started) * 1000)
         return result
 
-    raw = complete(build_messages(query, hits))
+    if complete_stream is not None:
+        chunks = []
+        for chunk in complete_stream(build_messages(query, hits)):
+            chunks.append(chunk)
+            if on_delta is not None:
+                on_delta(chunk)
+        raw = "".join(chunks).strip()
+    else:
+        raw = complete(build_messages(query, hits))
     citations, invalid = split_citations(raw, hits)
     result["invalid_refs"] = invalid
     result["latency_ms"] = int((time.time() - started) * 1000)
@@ -439,6 +506,7 @@ def format_human(result):
 
 def write_trace(path, result, user, model, viewer=ANONYMOUS, session=None, rewrite=None,
                 mismatch=False):
+    """写一条 trace 记录并返回它（返回值供 eval 取 trace_id，调用点行为不变）。"""
     record = {
         "trace_id": uuid.uuid4().hex[:12],
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -464,6 +532,7 @@ def write_trace(path, result, user, model, viewer=ANONYMOUS, session=None, rewri
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return record
 
 
 def remember(path, session_id, user, question, result, viewer):
